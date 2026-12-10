@@ -7,7 +7,7 @@ import type { EventHandlerResponse, App } from "h3"
  * @see https://docs.netlify.com/functions/api/#netlify-specific-context-object
  */
 type NetlifyContext = Pick<Context,
-  'account' | 'cookies' | 'deploy' | 'flags' | 'geo' |
+  'account' | 'cookies' | 'deploy' | 'geo' |
   'ip' | 'params'| 'requestId' | 'server' | 'site'>
 
 declare module 'h3' {

@@ -91,7 +91,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: 18
+          node-version-file: .nvmrc
           cache: npm
       - name: Install Node Modules
         run: npm ci
@@ -155,7 +155,7 @@ jobs:
       - id: publish
         name: Publish to Netlify
         run: |
-          npx netlify-cli deploy --cwd . --json --skip-functions-cache \
+          npx netlify-cli deploy --cwd . --json --no-build --skip-functions-cache \
             ${{ inputs.production-deploy && '--prod' || format('--alias={0}', steps.deploy-info.outputs.alias) }} \
             --message '${{ github.event_name == 'pull_request' && format('pr#{0}: {1}', github.event.number, github.event.pull_request.title) || format('ref/{0}: {1}', github.ref_name, steps.deploy-info.outputs.message) }}' \
             > deploy.json
