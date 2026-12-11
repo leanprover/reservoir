@@ -9,6 +9,7 @@ import MinusIcon from '~icons/eva/minus-outline'
 
 
 const props = defineProps<{package: Package}>()
+const toolchains = useToolchains()
 const pkg = computed(() => props.package)
 const pkgVer = computed(() => pkg.value.versions.at(0))
 
@@ -58,8 +59,8 @@ const allToolchainBuilds = computed<ToolchainBuild[]>(() => {
     return map;
   }, new Map<string, Build | null>())
   const entries = Array(...map.entries())
-  if (!map.has(latestToolchain.name)) {
-    entries.unshift([latestToolchain.name, null])
+  if (!map.has(toolchains.latest.name)) {
+    entries.unshift([toolchains.latest.name, null])
   }
   return entries
 })

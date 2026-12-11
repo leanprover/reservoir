@@ -53,11 +53,12 @@ def package_relpath(pkg: Package) -> str:
   return index_relpath(pkg['owner'], pkg['name'])
 
 def walk_index(path: str):
-  for owner_dir in os.listdir(path):
+  # sorted so that the walk does not depend on the filesystem's order
+  for owner_dir in sorted(os.listdir(path)):
     if (owner_dir.startswith('.')):
       continue
     owner_path = os.path.join(path, owner_dir)
-    for pkg_dir in os.listdir(owner_path):
+    for pkg_dir in sorted(os.listdir(owner_path)):
       yield os.path.join(owner_dir, pkg_dir)
 
 class BuildV0Base(TypedDict):
