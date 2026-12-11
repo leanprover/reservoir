@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const route = useRoute()
+const packages = await useManifestChunk(manifestChunks.search)
 const keywords = computed(() => toArray(route.query.keyword).filter((x): x is string => !!x))
 const query = computed(() => toArray(route.query.q).at(-1) || '')
 const results = computed(() => {
@@ -16,7 +17,7 @@ const results = computed(() => {
   return pkgs
 })
 
-const sortOptions: NonEmptyArray<SortOption<Package>> = [
+const sortOptions: NonEmptyArray<SortOption<PackageSummary>> = [
   {label: "Stars", key: "stars", sort: (a, b) => b.stars - a.stars},
   {label: "Date Created", key: "createdAt", sort: (a, b) => b.createdAt.localeCompare(a.createdAt)},
   {label: "Date Updated", key: "updatedAt", sort: (a, b) => b.updatedAt.localeCompare(a.updatedAt)},

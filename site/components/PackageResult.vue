@@ -2,14 +2,9 @@
 import StarIcon from '~icons/mdi/star'
 import HomepageIcon from '~icons/mdi/home'
 import GitHubIcon from '~icons/mdi/github'
-const props = defineProps<{pkg: Package}>()
+const props = defineProps<{pkg: PackageSummary}>()
 const pkg = computed(() => props.pkg)
-const pkgVer = computed(() => pkg.value.versions.at(0))
-const src = computed(() => pkg.value.sources.find(src => src.repoUrl))
-const build = computed(() =>
-  pkg.value.builds.find(b => b.built) ??
-  pkg.value.builds.find(b => b.toolchain === latestToolchain.name)
-)
+const build = computed(() => pkg.value.build)
 </script>
 
 <template>
@@ -18,7 +13,7 @@ const build = computed(() =>
       <NuxtLink class="name" :to="pkgLink(pkg)">
         <h3>{{pkg.owner.replaceAll("-","\u2011")}}/<wbr>{{pkg.name.replaceAll("-","\u2011")}}</h3>
       </NuxtLink>
-      <span class="version" v-if="pkgVer && pkgVer.version != '0.0.0'">v{{pkgVer.version}}</span>
+      <span class="version" v-if="pkg.version && pkg.version != '0.0.0'">v{{pkg.version}}</span>
     </div>
     <p>
       <span v-if="pkg.description">{{ pkg.description }}</span>
@@ -31,8 +26,8 @@ const build = computed(() =>
           <span class="label">Homepage</span>
         </a>
       </li>
-      <li v-if="src">
-        <a class="hard-link" :href="src.repoUrl">
+      <li v-if="pkg.repoUrl">
+        <a class="hard-link" :href="pkg.repoUrl">
           <GitHubIcon class="icon"/>
           <span class="label">Repository</span>
         </a>

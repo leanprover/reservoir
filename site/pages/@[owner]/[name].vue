@@ -2,20 +2,13 @@
 const route = useRoute()
 const owner = route.params.owner as string
 const name = route.params.name as string
-const maybePkg = findPkg(owner, name)
+const pkg = await usePackageData(owner, name)
 
 definePageMeta({
   layout: 'page',
+  middleware: 'package-case',
 })
 
-if (maybePkg === undefined) {
-  throw createError({
-    statusCode: 404,
-    statusMessage: `Package '${owner}/${name}' not found`,
-    fatal: true
-  })
-}
-const pkg: Package = maybePkg
 if (pkg.owner !== owner || pkg.name !== name) {
   navigateTo(pkgLink(pkg), { replace: true })
 }

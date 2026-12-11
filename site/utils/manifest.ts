@@ -1,5 +1,3 @@
-import manifest from '../manifest.json'
-
 export interface GitSource {
   type: 'git'
   gitUrl: string
@@ -61,9 +59,13 @@ export interface PackageVer {
   readmeFile: string | null
 }
 
-export interface Package {
+export interface PackageId {
   name: string
   owner: string
+}
+
+/** The package metadata common to every view of a package. */
+export interface PackageInfo extends PackageId {
   fullName: string
   description: string | null
   keywords: string[]
@@ -72,6 +74,9 @@ export interface Package {
   createdAt: string
   updatedAt: string
   stars: number
+}
+
+export interface Package extends PackageInfo {
   sources: Source[]
   versions: PackageVer[]
   dependents: PackageDependent[]
@@ -87,29 +92,48 @@ export interface Toolchain {
   prerelease: boolean
 }
 
-export const packages = manifest.packages as Package[]
-export const packageAliases = new Map<string, string>(Object.entries(manifest.packageAliases))
-export const toolchains = manifest.toolchains as Toolchain[]
-export const latestToolchain = toolchains[0]
-export const latestStableToolchain = toolchains.find(t => !t.prerelease) ?? latestToolchain
-export const oldestStableVerToolchain = toolchains.findLast(t => t.version == latestStableToolchain.version) ?? latestToolchain
-export const latestCutoff = new Date(oldestStableVerToolchain.date).getTime()
-
-export function findPkg(owner: string, name: string) {
-  return packages.find(p => {
-    return p.owner.toLowerCase() === owner.toLowerCase() &&
-      p.name.toLowerCase() == name.toLowerCase()
-  })
+/** A package as listed in search results and on the home page. */
+export interface PackageSummary extends PackageInfo {
+  /** The version of the package's latest revision. */
+  version: string | null
+  repoUrl: string | null
+  /** The build that represents the package in listings. */
+  build: Build | null
 }
 
-export function getPkg(fullName: string) {
-  return packages.find(p => p.fullName == fullName)
+/** What a package page needs to know about a dependency or dependent. */
+export interface RelatedPackage extends PackageSummary {
+  /** Tags of the revisions the package's dependencies refer to. */
+  tags: Record<string, string>
+}
+
+/** A package together with the other packages its page refers to. */
+export interface PackageData extends Package {
+  related: Record<string, RelatedPackage>
+}
+
+export interface HomeData {
+  popular: PackageSummary[]
+  created: PackageSummary[]
+  updated: PackageSummary[]
+}
+
+export interface ToolchainInfo {
+  latest: Toolchain
+  latestStable: Toolchain
+  /** The toolchains at least as new as the latest stable version. */
+  recent: Toolchain[]
 }
 
 export function rawPkgLink(owner: string, name: string) {
   return `/@${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
 }
 
-export function pkgLink(pkg: Package) {
+export function pkgLink(pkg: PackageId) {
   return rawPkgLink(pkg.owner, pkg.name)
+}
+
+/** The location of a package's chunk within the split manifest. */
+export function pkgChunk(owner: string, name: string) {
+  return `packages/${encodeURIComponent(owner.toLowerCase())}/${encodeURIComponent(name.toLowerCase())}`
 }

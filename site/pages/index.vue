@@ -1,14 +1,7 @@
 <script setup lang="ts">
 import GetStartedIcon from '~icons/mdi/book-open'
-const popular = [...packages].sort((a, b) =>
-  b.stars - a.stars
-).slice(0, 10)
-const created = [...packages].sort((a, b) =>
-  new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-).slice(0, 10)
-const updated = [...packages].sort((a, b) =>
-  new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-).slice(0, 10)
+const { latestStable } = useToolchains()
+const { popular, created, updated } = await useManifestChunk(manifestChunks.home)
 definePageMeta({
   layout: false,
 })
@@ -39,7 +32,7 @@ defineOgImageComponent('Generic', {
           <div class="top-line">
             <div class="toolchain">
               <h4 class="label">Latest Lean Stable:</h4>
-              <a :href="latestStableToolchain.releaseUrl" class="name">{{ latestStableToolchain.name }}</a>
+              <a :href="latestStable.releaseUrl" class="name">{{ latestStable.name }}</a>
             </div>
             <a class="get-started" href="https://lean-lang.org/learn">
               <span>Get Started with Lean</span>

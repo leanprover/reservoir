@@ -6,6 +6,7 @@ import { Tippy } from 'vue-tippy'
 
 const props = defineProps<{build?: Build | null, markOutdated?: boolean, latest?: boolean, packageToolchain?: boolean}>()
 const build = computed<Build | {[_ in keyof Build]?: undefined}>(() => props.build || {});
+const toolchains = useToolchains()
 
 const outcomeIcon = computed(() => {
   switch (build.value.built) {
@@ -19,8 +20,8 @@ const outcomeIcon = computed(() => {
 })
 
 const outdated = computed(() => {
-  const buildToolchain = toolchains.find(t => t.name == build.value.toolchain)
-  return !buildToolchain || new Date(buildToolchain.date).getTime() < latestCutoff
+  const toolchain = build.value.toolchain
+  return !toolchains.recent.some(t => t.name == toolchain)
 });
 
 const outcomeClass = computed(() => {

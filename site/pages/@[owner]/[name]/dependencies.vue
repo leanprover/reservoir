@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const props = defineProps<{package: Package, version: PackageVer | null | undefined}>()
+const props = defineProps<{package: PackageData, version: PackageVer | null | undefined}>()
 const transitive = ref(false)
 const deps = computed(() => {
   let deps = props.version?.dependencies ?? []

@@ -2,12 +2,7 @@
 import { Tippy } from 'vue-tippy'
 import ForwardIcon from '~icons/mdi/chevron-right'
 import type { RouteLocationRaw } from 'vue-router'
-const props = defineProps<{title: string, list: Package[], to: RouteLocationRaw}>()
-const findBuild = (pkg: Package) => (
-  pkg.builds.find(b => b.built) ??
-  pkg.builds.find(b => b.toolchain === latestToolchain.name) ??
-  pkg.builds[0]
-)
+const props = defineProps<{title: string, list: PackageSummary[], to: RouteLocationRaw}>()
 </script>
 
 <template>
@@ -17,7 +12,7 @@ const findBuild = (pkg: Package) => (
       <li v-for="pkg in props.list" :key="pkg.fullName">
         <Tippy class="text" :on-show="() => { if (!pkg.description) return false }">
           <NuxtLink class="soft-link card" :to="pkgLink(pkg)">
-            <BuildOutcome class="prefix icon" :build="findBuild(pkg)" :mark-outdated="true"/>
+            <BuildOutcome class="prefix icon" :build="pkg.build" :mark-outdated="true"/>
             <div class="info">
               <div class="name">{{ pkg.name }}</div>
               <ForwardIcon class="suffix icon"/>

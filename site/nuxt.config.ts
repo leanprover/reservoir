@@ -1,5 +1,3 @@
-import {packages, pkgLink} from './utils/manifest'
-
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   app: {
@@ -45,20 +43,9 @@ export default defineNuxtConfig({
   ],
   nitro: {
     prerender: {
-      failOnError: false,
+      failOnError: true,
       autoSubfolderIndex: false,
-      routes: ["/", ...packages.map(pkgLink)],
-    },
-    hooks: {
-      'rollup:before'(_nitro, config) {
-        // remove Nitro's `@rollup/plugin-inject`,
-        // which creates a sourcemap for the manifest
-        if (Array.isArray(config.plugins)) {
-          config.plugins = config.plugins.filter(p =>
-            !(p && 'name' in p && p.name === 'inject')
-          )
-        }
-      },
+      routes: ["/"],
     },
   },
   site: {

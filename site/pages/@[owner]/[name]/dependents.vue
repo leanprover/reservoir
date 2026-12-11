@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const props = defineProps<{package: Package}>()
+const props = defineProps<{package: PackageData}>()
 const deps = computed(() => props.package.dependents)
 const sortOptions: NonEmptyArray<SortOption<PackageDependent>> = [
   {label: "Package Name", key: "name", sort: (a, b) => a.name.localeCompare(b.name)},

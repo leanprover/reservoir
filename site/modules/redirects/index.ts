@@ -1,5 +1,16 @@
 import { type Redirect, defineRedirectsModule } from './module'
-import { packages, packageAliases, rawPkgLink, pkgLink, findPkg } from '../../utils/manifest'
+import { rawPkgLink, pkgLink } from '../../utils/manifest'
+import { loadAliases, loadPackageSummaries } from '../manifest/data'
+
+const packages = loadPackageSummaries()
+const packageAliases = loadAliases()
+
+function findPkg(owner: string, name: string) {
+  return packages.find(p => {
+    return p.owner.toLowerCase() === owner.toLowerCase() &&
+      p.name.toLowerCase() == name.toLowerCase()
+  })
+}
 
 function oldPkgLink(pkgName: string) {
   const id = pkgName.replace('-', '--').replace('/', '-')
@@ -18,7 +29,7 @@ for (const pkg of packages) {
     status: 301,
   })
 }
-for (const [alias, target] of packageAliases.entries()) {
+for (const [alias, target] of Object.entries(packageAliases)) {
   const [aliasOwner, aliasName] = alias.split('/')
   const [targetOwner, targetName] = target.split('/')
   const targetPkg = findPkg(targetOwner, targetName)!
