@@ -7,19 +7,21 @@ import AtIcon from '~icons/mdi/at'
 import ReservoirIcon from '~/public/favicon.svg?component'
 import { Tippy } from 'vue-tippy'
 
-const props = defineProps<{package: Package, dep: PackageDep, upstream: boolean}>()
+const props = defineProps<{package: PackageData, dep: PackageDep, upstream: boolean}>()
 const dep = computed(() => props.dep)
-const depPkg = computed(() => dep.value.fullName ? getPkg(dep.value.fullName) : undefined)
-const ver = computed(() => {
-  const pkg = props.upstream ? depPkg.value : props.package
-  return pkg?.versions.find(ver => ver.revision == dep.value.rev)
+const depPkg = computed(() => dep.value.fullName ? props.package.related[dep.value.fullName] : undefined)
+const tag = computed(() => {
+  const rev = dep.value.rev
+  if (!rev) return undefined
+  if (props.upstream) return depPkg.value?.tags[rev]
+  return props.package.versions.find(ver => ver.revision == rev)?.tag
 })
 const depName = computed(() => {
-  return props.upstream ? dep.value.name : (depPkg.value ? depPkg.value.fullName : dep.value.name)
+  return props.upstream ? dep.value.name : (depPkg.value ? dep.value.fullName : dep.value.name)
 })
 const verId = computed(() => {
   if (dep.value.version != '0.0.0') return dep.value.version
-  if (ver.value?.tag) return ver.value.tag
+  if (tag.value) return tag.value
   if (dep.value.rev) return dep.value.rev.slice(0, 7)
   return '0.0.0'
 })
@@ -56,7 +58,7 @@ const verId = computed(() => {
           <AtIcon v-if="upstream" class="dep-at icon"/>
           <span v-else class="dep-at">uses</span>
           <span class="version-id">
-            <TagIcon v-if="dep.version == '0.0.0' && ver?.tag" class="icon"/>
+            <TagIcon v-if="dep.version == '0.0.0' && tag" class="icon"/>
             <code>{{verId}}</code>
           </span>
         </span>

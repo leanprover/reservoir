@@ -47,7 +47,7 @@ concurrency:
 
 jobs:
   bundle:
-    name: Bundle Manifest
+    name: Bundle Index
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -66,15 +66,15 @@ jobs:
             | tar -xvz -C index --strip-component=1
         env:
           GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
-      - name: Create Manifest
-        run: scripts/bundle.py -o manifest.json index
+      - name: Create Bundle
+        run: scripts/bundle.py -d bundle index
         env:
           GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
-      - name: Upload Manifest
+      - name: Upload Bundle
         uses: actions/upload-artifact@v7
         with:
-          name: manifest
-          path: manifest.json
+          name: bundle
+          path: bundle
           if-no-files-found: error
   build:
     needs: bundle
@@ -83,11 +83,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-      - name: Download Manifest
+      - name: Download Bundle
         uses: actions/download-artifact@v8
         with:
-          name: manifest
-          path: site
+          name: bundle
+          path: site/bundle
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
@@ -98,9 +98,9 @@ jobs:
       - name: Build Site
         run: npm run generate
         env:
-          # Node default is 4GB and the build exceeds that
+          # Node's default is 4GB and the build is near that
           # GitHub runners have 16GB and a lower value avoids exhaustion
-          NODE_OPTIONS: --max-old-space-size=12288
+          NODE_OPTIONS: --max-old-space-size=8192
       - name: Download Index Artifact
         if: inputs.index-artifact
         uses:  actions/download-artifact@v8
@@ -116,8 +116,8 @@ jobs:
             | tar -xvz -C site/dist/index --strip-component=1
         env:
           GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
-      - name: Copy Manifest to Site
-        run: cp site/manifest.json site/dist/index/manifest.json
+      - name: Copy Bundled Index Files to Site
+        run: cp site/bundle/index/*.json site/dist/index/
       - name: Upload Site
         uses: actions/upload-artifact@v7
         with:
