@@ -29,6 +29,7 @@ class GitHubSrc(GitSrc):
 class BuildResult(TypedDict):
   built: bool | None
   tested: bool | None
+  linted: bool | None
   toolchain: str
   requiredUpdate: bool | None
   archiveSize: int | None
@@ -90,7 +91,8 @@ TestbedResults = list[TestbedResult]
 #`1.0.0: Reservoir 1.0
 # 1.1.0: Added `archiveHash`
 # 1.2.0: More Dependency data (`transitive``, `inputRev`, `url``)
-INDEX_SCHEMA_VERSION_STR = '1.2.0'
+# 1.3.0: Added `linted`
+INDEX_SCHEMA_VERSION_STR = '1.3.0'
 INDEX_SCHEMA_VERSION = Version(INDEX_SCHEMA_VERSION_STR)
 
 class PackageMetadata(TypedDict):

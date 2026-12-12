@@ -1,7 +1,7 @@
 name: Testbed Layer
 
 on:
-  # Enable running this workflow from tesbted.yml
+  # Enable running this workflow from runner-testbed.yml
   workflow_call:
     inputs:
       matrix:

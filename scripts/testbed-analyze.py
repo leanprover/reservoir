@@ -63,6 +63,7 @@ def try_build(
   result: BuildResult = {
     'built': None,
     'tested': None,
+    'linted': None,
     'toolchain': target_toolchain,
     'requiredUpdate': False,
     'archiveSize': None,

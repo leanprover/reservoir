@@ -21,6 +21,15 @@ on:
         type: boolean
         required: false
         default: false
+      functions-only:
+        description: "Deploy the API functions with a placeholder for the site"
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      deploy-url:
+        description: "URL of the deployed website"
+        value: ${{ jobs.deploy.outputs.deploy-url }}
   # Enable running this workflow manually from the Actions tab
   workflow_dispatch:
     inputs:
@@ -47,6 +56,7 @@ concurrency:
 
 jobs:
   bundle:
+    if: (!inputs.functions-only)
     name: Bundle Manifest
     runs-on: ubuntu-latest
     steps:
@@ -126,19 +136,30 @@ jobs:
           if-no-files-found: error
   deploy: # separate job, so it can be restarted without rebuilding
     needs: build
+    # Run even if `build` is skipped
+    if: (!failure() && !cancelled())
     name: Deploy Site
     environment:
       name: netlify
       url: ${{ steps.publish.outputs.deploy-url }}
     runs-on: ubuntu-latest
+    outputs:
+      deploy-url: ${{ steps.publish.outputs.deploy-url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
       - name: Download Site
+        if: (!inputs.functions-only)
         uses: actions/download-artifact@v8
         with:
           name: site
           path: site/.output/public
+      # Netlify cannot deploy functions on their own
+      - name: Create Placeholder Site
+        if: inputs.functions-only
+        run: |
+          mkdir -p site/.output/public
+          echo 'This deployment only serves the Reservoir API.' > site/.output/public/index.html
       - name: Setup Node
         uses: actions/setup-node@v7
         with:

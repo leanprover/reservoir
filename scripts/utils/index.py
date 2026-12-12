@@ -76,6 +76,7 @@ def of_build_v0(build: BuildV0) -> Build:
     'url': build.get('url', None),
     'built': build['outcome'] == 'success',
     'tested': None,
+    'linted': None,
     'archiveSize': build.get('archiveSize', None),
     'archiveHash': build.get('archiveHash', None),
     'toolchain': build['toolchain'],
@@ -103,6 +104,7 @@ def load_builds(path: str) -> list[Build]:
     builds = data['data']
     for build in builds:
       build['archiveHash'] = build.get('archiveHash', None)
+      build['linted'] = build.get('linted', None)
     return builds
   else:
     return list(map(of_build_v0, data))
@@ -177,16 +179,23 @@ def load_index(path: str, include_builds=False) -> tuple[list[Package], CaseInse
 BT = TypeVar('BT', bound=BuildResult)
 
 def trim_builds(builds: Iterable[BT], key: Callable[[BT], T]) -> Iterable[BT]:
-  """Trim builds per package to one per key."""
+  """
+  Trim builds per package to one per key.
+  A successful build takes precedence over an unsuccessful one, and
+  one which did not need `lake update` over one which did.
+  Otherwise, the earliest build in the iteration is kept.
+  """
   saved_builds = dict[T, BT]()
   for curr_build in builds:
     id = key(curr_build)
     prev_build = saved_builds.get(id, None)
     if prev_build is None:
       saved_builds[id] = curr_build
-    elif curr_build['built'] is False and prev_build['built'] is True:
-      saved_builds[id] = prev_build
-      logging.warning(f"New build of '{id}' failed despite previous success; keeping old build")
+    elif curr_build['built'] is True:
+      if prev_build['built'] is not True:
+        saved_builds[id] = curr_build
+      elif prev_build['requiredUpdate'] is True and curr_build['requiredUpdate'] is not True:
+        saved_builds[id] = curr_build
   return saved_builds.values()
 
 def trim_version_builds(pkg: Package):
@@ -261,11 +270,12 @@ def write_index(index_dir: str, pkgs: Iterable[Package], aliases: MutableMapping
         json.dump({'schemaVersion': INDEX_SCHEMA_VERSION_STR, 'data': vers}, f, indent=2)
         f.write('\n')
     # Write builds
-    trim_version_builds(pkg)
+    # New builds must precede the old ones when trimming
     builds_file = os.path.join(pkg_dir, 'builds.json')
     builds_exists = os.path.exists(builds_file)
     if builds_exists:
       add_builds(pkg, load_builds(builds_file))
+    trim_version_builds(pkg)
     builds = mk_builds(pkg)
     builds = sorted(builds, key=lambda b: b['runAt'], reverse=True)
     if len(builds) > 0:

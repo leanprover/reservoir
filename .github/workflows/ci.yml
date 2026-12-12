@@ -59,11 +59,18 @@ on:
         description: "Deploy website to production"
         type: boolean
         required: false
+      use-pump:
+        description: "Use Pump"
+        type: boolean
+        required: false
+        default: true
 
 # GITHUB_TOKEN permissions needed for deployment (copied from website.yml)
 permissions:
   contents: read
   statuses: write
+  # Needed by pump.yml
+  actions: read
 
 # Permit only 1 concurrent run per branch when triggered automatically, cancelling previous ones.
 concurrency:
@@ -80,6 +87,7 @@ jobs:
       analyze-registrations: ${{ steps.compute.outputs.analyze-registrations }}
       update-index: ${{ steps.compute.outputs.update-index }}
       testbed: ${{ steps.compute.outputs.testbed }}
+      pump: ${{ steps.compute.outputs.pump }}
       package-pattern: ${{ steps.compute.outputs.package-pattern }}
       testbed-size: ${{ steps.compute.outputs.testbed-size }}
       testbed-toolchain: ${{ steps.compute.outputs.testbed-toolchain }}
@@ -107,7 +115,16 @@ jobs:
             echo search-packages=${{ contains(github.event.pull_request.labels.*.name, 'A-search') }} >> "$GITHUB_OUTPUT"
             echo 'testbed-toolchain=${{ contains(github.event.pull_request.labels.*.name, 'A-testbed') && 'package,latest' || 'none' }}' >> "$GITHUB_OUTPUT"
             echo cache-builds=${{ contains(github.event.pull_request.labels.*.name, 'A-cache') }} >> "$GITHUB_OUTPUT"
+            if ${{ contains(github.event.pull_request.labels.*.name, 'A-pump') }}; then
+              echo testbed=true >> "$GITHUB_OUTPUT"
+              echo pump=true >> "$GITHUB_OUTPUT"
+              echo testbed-toolchain=package >> "$GITHUB_OUTPUT"
+              if ${{ !contains(github.event.pull_request.labels.*.name, 'A-index') }}; then
+                echo 'package-pattern=^leanprover' >> "$GITHUB_OUTPUT"
+              fi
+            fi
           else
+            echo pump=${{ github.event_name != 'workflow_dispatch' || inputs.use-pump }} >> "$GITHUB_OUTPUT"
             if ${{ github.event_name == 'push' && github.ref_name == 'master' && contains(github.event.head_commit.message, 'UPDATE-INDEX') }}; then
               echo analyze-registrations=false >> "$GITHUB_OUTPUT"
               echo search-packages=false >> "$GITHUB_OUTPUT"
@@ -134,11 +151,24 @@ jobs:
           echo 'index-repo=${{ github.event_name != 'workflow_dispatch' && 'leanprover/reservoir-index' || inputs.index-repo }}' >> "$GITHUB_OUTPUT"
           echo testbed-size=${{ github.event_name != 'workflow_dispatch' && 10 || toJson(inputs.testbed-size) == 'null' && -1 || inputs.testbed-size }} >> "$GITHUB_OUTPUT"
           echo production-deploy=${{ inputs.production-deploy || (toJson(inputs.production-deploy) == 'null' && github.ref_name == 'master') }} >> "$GITHUB_OUTPUT"
+      # The `Pump` status is otherwise set by pump.yml
+      - name: Skip Pump Status
+        # The token of a pull request from a fork cannot set statuses
+        continue-on-error: true
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'push') &&
+          (steps.compute.outputs.testbed != 'true' || steps.compute.outputs.pump != 'true')
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f context=Pump -f state=success -f description="Skipped"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   testbed:
     needs: [config]
-    if: needs.config.outputs.testbed == 'true'
+    if: needs.config.outputs.testbed == 'true' && needs.config.outputs.pump != 'true'
     name: Testbed
-    uses: ./.github/workflows/testbed.yml
+    uses: ./.github/workflows/runner-testbed.yml
     secrets: inherit
     with:
       index-repo: ${{ needs.config.outputs.index-repo }}
@@ -153,14 +183,35 @@ jobs:
       cache-builds: ${{ needs.config.outputs.cache-builds == 'true' }}
       update-index: ${{ needs.config.outputs.update-index == 'true' }}
       dev: ${{ github.event_name != 'workflow_dispatch' }}
+  pump:
+    needs: [config]
+    if: needs.config.outputs.testbed == 'true' && needs.config.outputs.pump == 'true'
+    name: Pump
+    uses: ./.github/workflows/pump.yml
+    secrets: inherit
+    with:
+      index-repo: ${{ needs.config.outputs.index-repo }}
+      reservoir-url: ${{ inputs.reservoir-url }}
+      analyze-registrations: ${{ needs.config.outputs.analyze-registrations == 'true' }}
+      consume-registrations: ${{ needs.config.outputs.analyze-registrations == 'true' && needs.config.outputs.update-index == 'true' }}
+      search-packages: ${{ needs.config.outputs.search-packages == 'true' }}
+      package-pattern: ${{ needs.config.outputs.package-pattern }}
+      version-pattern: ${{ inputs.version-pattern }}
+      toolchain: ${{ needs.config.outputs.testbed-toolchain }}
+      max-size: ${{ fromJson(needs.config.outputs.testbed-size) }}
+      cache-builds: ${{ needs.config.outputs.cache-builds == 'true' }}
+      update-index: ${{ needs.config.outputs.update-index == 'true' }}
+      deploy-website: true
+      production-deploy: ${{ needs.config.outputs.production-deploy == 'true' }}
+      dev: ${{ github.event_name != 'workflow_dispatch' }}
   website:
     needs: [config, testbed]
-    # Run even if `testbed` is skipped
-    if: (!failure() && !cancelled())
+    # Run even if the testbed is skipped, but leave the deploys to Pump when it is used
+    if: (!failure() && !cancelled()) && (needs.config.outputs.testbed != 'true' || needs.config.outputs.pump != 'true')
     name: Website
     uses: ./.github/workflows/website.yml
     secrets: inherit
     with:
       index-repo: ${{ needs.config.outputs.index-repo }}
-      index-artifact: ${{ needs.config.outputs.testbed == 'true' && needs.config.outputs.update-index != 'true' }}
+      index-artifact: ${{ needs.config.outputs.testbed == 'true' && needs.config.outputs.pump != 'true' && needs.config.outputs.update-index != 'true' }}
       production-deploy: ${{ needs.config.outputs.production-deploy == 'true' }}
