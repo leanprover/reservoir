@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
+# Author(s): Mac Malone, Claude Code
+import re
+import json
+import logging
+import argparse
+from utils import *
+
+def walk_entries(matrix: TestbedMatrix) -> Iterable[TestbedEntry]:
+  for layer in matrix:
+    yield from layer['data']
+
+if __name__ == "__main__":
+  parser = argparse.ArgumentParser()
+  parser.add_argument('matrix',
+    help="file containing the JSON testbed matrix")
+  parser.add_argument('stage', choices=['global', 'versions'],
+    help="analysis stage to submit to Pump")
+  parser.add_argument('-i', '--index',
+    help="package index whose versions need not be analyzed again")
+  parser.add_argument('-c', '--callback-url',
+    help="URL for Pump to notify once the batch has stopped")
+  parser.add_argument('--global-max-age', type=int, default=0,
+    help="max age (in seconds) of a reusable global analysis")
+  parser.add_argument('--build-max-age', type=int, default=None,
+    help="max age (in seconds) of a reusable build (default: no limit)")
+  parser.add_argument('--reuse-failed-builds', action='store_true',
+    help="do not run builds again whose stored result is a failure")
+  parser.add_argument('-w', '--wait', action='store_true',
+    help="wait for the batch to stop before exiting")
+  parser.add_argument('--poll-interval', type=float, default=30,
+    help="seconds between checks on the batch when waiting")
+  parser.add_argument('-n', '--dry-run', action='store_true',
+    help="output the batch request instead of submitting it")
+  parser.add_argument('-o', '--output',
+    help='file to output the created batch')
+  parser.add_argument('-q', '--quiet', dest="verbosity", action='store_const', const=0, default=1,
+    help='print no logging information')
+  parser.add_argument('-v', '--verbose', dest="verbosity", action='store_const', const=2,
+    help='print verbose logging information')
+  args = parser.parse_args()
+
+  configure_logging(args.verbosity)
+
+  with open(args.matrix, 'r') as f:
+    entries = list(walk_entries(json.load(f)))
+  logging.info(f"Testbed entries: {len(entries)}")
+
+  # Load the known versions of indexed packages
+  known_shas = dict[str, set[str]]()
+  if args.index is not None:
+    for pkg in load_index(args.index)[0]:
+      known_shas[pkg['fullName']] = set(ver['revision'] for ver in pkg['versions'])
+
+  client = PumpClient()
+  queries = dict[str, JobQuery]()
+  def add_query(input: JobInput, max_age: int | None = None):
+    queries.setdefault(job_id(input), mk_query(input, max_age))
+
+  # TODO: Pump cannot be asked to reuse only successful results
+  def add_build(input: JobInput):
+    """
+    Request a build and, if its last run failed, its variant with `lake update`.
+    Failed builds are run again unless the other variant has succeeded.
+    """
+    job = client.get_job(job_id(input))
+    if job is None or build_succeeded(job):
+      add_query(input, args.build_max_age)
+      return
+    if input.get('update', False):
+      add_query(input, args.build_max_age if args.reuse_failed_builds else 0)
+      return
+    update_input = with_update(input)
+    update_job = client.get_job(job_id(update_input))
+    if args.reuse_failed_builds or (update_job is not None and build_succeeded(update_job)):
+      add_query(input, args.build_max_age)
+      add_query(update_input, args.build_max_age)
+    else:
+      add_query(input, 0)
+      add_query(update_input, args.build_max_age if update_job is None else 0)
+
+  for entry in entries:
+    source = source_of_git_url(entry['gitUrl'])
+    if source is None:
+      logging.error(f"[{entry['jobName']}] Pump cannot fetch {entry['gitUrl']}")
+      continue
+    global_input = analyze_global_input(source)
+    if args.stage == 'global':
+      add_query(global_input, args.global_max_age)
+      continue
+    job = client.get_job(job_id(global_input))
+    output = None if job is None else job.get('output', None)
+    if output is None:
+      logging.error(f"[{entry['jobName']}] No global analysis found")
+      continue
+    # Include the finished global analysis so the batch holds all results
+    add_query(global_input)
+    version_tags = entry['versionTags']
+    tag_pattern = None if version_tags == '' else re.compile(version_tags)
+    toolchains = resolve_toolchains([entry['toolchains']])
+    index_name = entry['indexName']
+    known = set[str]() if index_name is None else known_shas.get(index_name, set())
+    for input in plan_version_jobs(source, output, toolchains, tag_pattern, known):
+      if input['type'] == 'build_version':
+        add_build(input)
+      else:
+        add_query(input)
+
+  jobs = list(queries.values())
+  logging.info(f"Pump jobs: {len(jobs)}")
+  if args.dry_run:
+    batch = {'jobs': jobs}
+  else:
+    batch = client.post_batch(jobs, args.callback_url)
+    logging.info(f"Created batch {batch['id']}")
+    if args.wait:
+      batch = client.wait_batch(batch['id'], args.poll_interval)
+      logging.info(f"Batch {batch['id']} has stopped")
+    # The callback URL is a secret
+    batch.pop('callback_url', None)
+  if args.output is None:
+    print(json.dumps(batch))
+  else:
+    with open(args.output, 'w') as f:
+      f.write(json.dumps(batch))

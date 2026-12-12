@@ -15,7 +15,7 @@ export function getRegistrationStore() {
   return getStore('package-registrations')
 }
 
-function checkToken(event: H3Event) {
+export function checkToken(event: H3Event) {
   if (event.context.reservoir.local) return
   const authHeader = getHeader(event, 'authorization')
   if (authHeader?.startsWith('Bearer ') && authHeader.slice(7) === process.env.AUTH_TOKEN) {

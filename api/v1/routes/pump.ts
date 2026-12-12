@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+// Released under Apache 2.0 license as described in the file LICENSE.
+// Author(s): Mac Malone, Claude Code
+import { z } from "zod"
+import { randomBytes } from 'crypto'
+import { getQuery, readBody } from 'h3'
+import { getStore } from "@netlify/blobs"
+import { mkJsonResponse, validateMethod, defineEventErrorHandler, InternalServerError, Unauthorized } from '../utils/error'
+import { checkToken } from './registration'
+
+/** The workflow which continues a testbed run once its Pump batch has stopped. */
+const PUMP_WORKFLOW = 'testbed.yml'
+
+/** How long a callback may take to arrive (in milliseconds). */
+const CALLBACK_MAX_AGE = 7 * 24 * 60 * 60 * 1000
+
+/** The stage of a testbed run which a Pump callback is to dispatch. */
+const PumpCallback = z.object({
+  run: z.string().regex(/^\d+$/),
+  ref: z.string().min(1),
+  stage: z.enum(['versions', 'collect']),
+})
+
+type PumpCallback = z.infer<typeof PumpCallback>
+
+interface PumpCallbackRecord extends PumpCallback {
+  createdAt: number
+  usedAt?: number
+}
+
+function getCallbackStore() {
+  return getStore('pump-callbacks')
+}
+
+/**
+ * Registers the callback of a Pump batch which is about to be submitted.
+ * Returns the nonce which authenticates that callback.
+ */
+export const pumpRunsHandler = defineEventErrorHandler(async event => {
+  validateMethod(event.method, ["POST"])
+  checkToken(event)
+  const callback = PumpCallback.parse(await readBody(event))
+  const callbacks = getCallbackStore()
+  // Remove the callbacks which never arrived
+  const now = Date.now()
+  const {blobs} = await callbacks.list()
+  await Promise.all(blobs.map(async ({key}) => {
+    const old: PumpCallbackRecord | null = await callbacks.get(key, {type: 'json'})
+    if (old == null || now - old.createdAt > CALLBACK_MAX_AGE) {
+      await callbacks.delete(key)
+    }
+  }))
+  const nonce = randomBytes(32).toString('hex')
+  const record: PumpCallbackRecord = {...callback, createdAt: now}
+  await callbacks.setJSON(nonce, record)
+  return mkJsonResponse({nonce})
+})
+
+const CallbackQuery = z.object({
+  nonce: z.string().regex(/^[0-9a-f]{64}$/),
+})
+
+// Pump sends the whole batch, but only its ID is needed
+const CallbackBody = z.object({
+  id: z.string().regex(/^[0-9a-f]{64}$/),
+})
+
+/**
+ * Receives the callback of a Pump batch and
+ * dispatches the stage of the testbed run registered for it.
+ */
+export const pumpCallbackHandler = defineEventErrorHandler(async event => {
+  validateMethod(event.method, ["POST"])
+  const query = CallbackQuery.safeParse(getQuery(event))
+  const callbacks = getCallbackStore()
+  const record: PumpCallbackRecord | null =
+    query.success ? await callbacks.get(query.data.nonce, {type: 'json'}) : null
+  if (!query.success || record == null || Date.now() - record.createdAt > CALLBACK_MAX_AGE) {
+    throw new Unauthorized("Operation not permitted")
+  }
+  const {nonce} = query.data
+  // Pump repeats a callback whose response it did not receive
+  if (record.usedAt != undefined) {
+    return mkJsonResponse(true)
+  }
+  const {id} = CallbackBody.parse(await readBody(event))
+  const {run, ref, stage} = record
+  await callbacks.setJSON(nonce, {...record, usedAt: Date.now()})
+  const repo = process.env.ACTIONS_REPO || 'leanprover/reservoir'
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${PUMP_WORKFLOW}/dispatches`
+  console.log(`Dispatch ${stage} stage of run ${run} for batch ${id}`)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      "Accept": "application/vnd.github+json",
+      "Authorization": `Bearer ${process.env.ACTIONS_TOKEN}`,
+      "Content-Type": "application/json",
+      "User-Agent": "Reservoir",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: JSON.stringify({ref, inputs: {stage, batch: id, 'origin-run': run}}),
+  })
+  if (!res.ok) {
+    // Let Pump try again
+    await callbacks.setJSON(nonce, record)
+    console.error(`Dispatch failed (${res.status}): ${await res.text()}`)
+    throw new InternalServerError("Failed to dispatch workflow")
+  }
+  return mkJsonResponse(true)
+})
