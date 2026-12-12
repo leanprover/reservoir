@@ -25,6 +25,7 @@
     "netlify-cli": "^27.22.0"
   },
   "overrides": {
-    "unstorage": "1.17.5"
+    "unstorage": "1.17.5",
+    "mathjax-full": "3.2.2"
   }
 }
