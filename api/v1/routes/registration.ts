@@ -45,7 +45,7 @@ registrationRouter.use('/registrations', defineEventErrorHandler(async event => 
     case "GET": {
       const {blobs} = await registrations.list()
       const pairs = await Promise.all(blobs.map(async ({key}) => {
-        const registration = await registrations.get(key)
+        const registration = await registrations.get(key, {type: 'text'})
         return [key, JSON.parse(registration)]
       }))
       return mkJsonResponse({"data": Object.fromEntries(pairs)})
@@ -120,7 +120,7 @@ registrationRouter.use('/registrations/:key', defineEventErrorHandler(async even
   const {key} = RegistrationParams.parse(getRouterParams(event))
   switch (event.method) {
     case "GET": {
-      const data = await registrations.get(key)
+      const data = await registrations.get(key, {type: 'text'})
       if (data == null) {
         throw new NotFound("Package registration not found")
       } else {
