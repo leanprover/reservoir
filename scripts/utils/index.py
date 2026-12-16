@@ -76,8 +76,10 @@ def of_build_v0(build: BuildV0) -> Build:
     'url': build.get('url', None),
     'built': build['outcome'] == 'success',
     'tested': None,
+    'linted': None,
     'archiveSize': build.get('archiveSize', None),
     'archiveHash': build.get('archiveHash', None),
+    'oldArchiveHashes': [],
     'toolchain': build['toolchain'],
     'requiredUpdate': build.get('requiredUpdate', None),
     'revision': build['revision'],
@@ -103,6 +105,8 @@ def load_builds(path: str) -> list[Build]:
     builds = data['data']
     for build in builds:
       build['archiveHash'] = build.get('archiveHash', None)
+      build['linted'] = build.get('linted', None)
+      build['oldArchiveHashes'] = build.get('oldArchiveHashes', [])
     return builds
   else:
     return list(map(of_build_v0, data))
@@ -176,23 +180,44 @@ def load_index(path: str, include_builds=False) -> tuple[list[Package], CaseInse
 
 BT = TypeVar('BT', bound=BuildResult)
 
+def merge_archives(kept: BuildResult, dropped: BuildResult):
+  """Retain the archive hashes of a dropped build in the build kept over it."""
+  if kept['archiveHash'] is None and dropped['archiveHash'] is not None:
+    # Assumes an archive is valid for any successful build of the same key.
+    # This could break in edge cases (e.g., `lake update` results differ).
+    kept['archiveHash'] = dropped['archiveHash']
+    kept['archiveSize'] = dropped['archiveSize']
+  hashes = [*kept['oldArchiveHashes'], dropped['archiveHash'], *dropped['oldArchiveHashes']]
+  kept['oldArchiveHashes'] = [
+    hash for hash in dict.fromkeys(hashes) # dedup & preserve order
+    if hash is not None and hash != kept['archiveHash']
+  ]
+
 def trim_builds(builds: Iterable[BT], key: Callable[[BT], T]) -> Iterable[BT]:
-  """Trim builds per package to one per key."""
+  """
+  Trim builds per package to one per key.
+  
+  A successful build takes precedence over an unsuccessful one, and
+  one which did not need `lake update` over one which did.
+  Otherwise, the earliest build in the iteration is kept.
+  If the kept build lacks an archive, it takes one from another successful build.
+  The hashes of all other archives are retained in `oldArchiveHashes`.
+  """
   saved_builds = dict[T, BT]()
   for curr_build in builds:
     id = key(curr_build)
     prev_build = saved_builds.get(id, None)
     if prev_build is None:
       saved_builds[id] = curr_build
-    elif curr_build['built'] is False and prev_build['built'] is True:
-      saved_builds[id] = prev_build
-      logging.warning(f"New build of '{id}' failed despite previous success; keeping old build")
+    elif curr_build['built'] is True and (
+      prev_build['built'] is not True or
+      (prev_build['requiredUpdate'] is True and curr_build['requiredUpdate'] is not True)
+    ):
+      merge_archives(curr_build, prev_build)
+      saved_builds[id] = curr_build
+    else:
+      merge_archives(prev_build, curr_build)
   return saved_builds.values()
-
-def trim_version_builds(pkg: Package):
-  """Trim builds per version to one per toolchain."""
-  for ver in pkg['versions']:
-    ver['builds'] = list(trim_builds(ver['builds'], key=lambda b: b['toolchain']))
 
 def add_builds(pkg: Package, old_builds: Iterable[Build]):
   ver_dict = dict((v['revision'], v) for v in pkg['versions'])
@@ -204,11 +229,12 @@ def add_builds(pkg: Package, old_builds: Iterable[Build]):
       ver['builds'].append(build_result(old_build))
 
 def mk_builds(pkg: Package) -> Iterable[Build]:
-  for ver in pkg['versions']:
-    for build in ver['builds']:
-      yield mk_build(ver, build)
-  for build in trim_builds(pkg['builds'], lambda b: (b['revision'], b['toolchain'])):
-    yield build
+  """Return the builds of a package, trimmed to one per revision and toolchain."""
+  # Multiple versions can share a revision (e.g., the head and its tag)
+  builds = [mk_build(ver, build) for ver in pkg['versions'] for build in ver['builds']]
+  # Prefer newer builds when trimming
+  builds = sorted(builds + pkg['builds'], key=lambda b: b['runAt'], reverse=True)
+  return trim_builds(builds, lambda b: (b['revision'], b['toolchain']))
 
 def write_index(index_dir: str, pkgs: Iterable[Package], aliases: MutableMapping[str, Package]):
   # Write packages
@@ -261,7 +287,6 @@ def write_index(index_dir: str, pkgs: Iterable[Package], aliases: MutableMapping
         json.dump({'schemaVersion': INDEX_SCHEMA_VERSION_STR, 'data': vers}, f, indent=2)
         f.write('\n')
     # Write builds
-    trim_version_builds(pkg)
     builds_file = os.path.join(pkg_dir, 'builds.json')
     builds_exists = os.path.exists(builds_file)
     if builds_exists:
