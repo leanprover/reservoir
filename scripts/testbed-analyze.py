@@ -63,12 +63,14 @@ def try_build(
   result: BuildResult = {
     'built': None,
     'tested': None,
+    'linted': None,
     'toolchain': target_toolchain,
     'requiredUpdate': False,
     'archiveSize': None,
     'archiveHash': None,
     'runAt': utc_iso_now(),
     'url': None,
+    'oldArchiveHashes': [],
   }
   # Try build
   require_update = False
@@ -108,6 +110,7 @@ def try_build(
       if build_dir is not None:
         archive_hash = result['archiveHash'] = filehash(archive)
         shutil.move(archive, os.path.join(build_dir, f"{archive_hash}.barrel"))
+  failure = False
   # Try test
   if run_cmd('lake', 'check-test', allow_failure=True) == 0:
     success = result['tested'] = run_cmd('lake', 'test', allow_failure=True) == 0
@@ -115,10 +118,20 @@ def try_build(
       logging.info(f"Package tests ran successfully")
     else:
       logging.error(f"Package tests ran, but failed")
-      return result, True
+      failure = True
   else:
     logging.warning(f"No package test driver found; skipped testing")
-  return result, False
+  # Try lint (even if the tests failed)
+  if run_cmd('lake', 'check-lint', allow_failure=True) == 0:
+    success = result['linted'] = run_cmd('lake', 'lint', allow_failure=True) == 0
+    if success:
+      logging.info(f"Package lints ran successfully")
+    else:
+      logging.error(f"Package lints ran, but failed")
+      failure = True
+  else:
+    logging.warning(f"No package linting configured; skipped linting")
+  return result, failure
 
 def try_add_builds(
     ver: PackageVersion,

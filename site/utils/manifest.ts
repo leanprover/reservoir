@@ -27,6 +27,7 @@ export interface Build {
   toolchain: string
   built: boolean | null
   tested: boolean | null
+  linted?: boolean | null
   requiredUpdate?: boolean | null
   archiveSize?: number | null
   archiveHash?: string | null

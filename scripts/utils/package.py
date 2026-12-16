@@ -26,9 +26,10 @@ class GitHubSrc(GitSrc):
   fullName: str
   repoUrl: str
 
-class BuildResult(TypedDict):
+class BuildMetadata(TypedDict):
   built: bool | None
   tested: bool | None
+  linted: bool | None
   toolchain: str
   requiredUpdate: bool | None
   archiveSize: int | None
@@ -36,7 +37,13 @@ class BuildResult(TypedDict):
   runAt: str
   url: str | None
 
+class BuildResult(BuildMetadata):
+  oldArchiveHashes: list[str]
+
 class Build(BuildResult):
+  revision: str
+
+class SerialBuild(BuildMetadata):
   revision: str
 
 class PackageVersionMetadata(TypedDict):
@@ -90,7 +97,8 @@ TestbedResults = list[TestbedResult]
 #`1.0.0: Reservoir 1.0
 # 1.1.0: Added `archiveHash`
 # 1.2.0: More Dependency data (`transitive``, `inputRev`, `url``)
-INDEX_SCHEMA_VERSION_STR = '1.2.0'
+# 1.3.0: Added `linted` and `oldArchiveHashes`
+INDEX_SCHEMA_VERSION_STR = '1.3.0'
 INDEX_SCHEMA_VERSION = Version(INDEX_SCHEMA_VERSION_STR)
 
 class PackageMetadata(TypedDict):
@@ -120,7 +128,7 @@ class Package(PackageMetadata):
 class SerialPackage(PackageMetadata):
   dependents: list[Dependent]
   versions: list[PackageVersionMetadata]
-  builds: list[Build]
+  builds: list[SerialBuild]
 
 #---
 # Utils
@@ -161,6 +169,9 @@ def mk_build(ver: PackageVersion, build: BuildResult) -> Build:
 def build_result(build: Build) -> BuildResult:
   return cast(BuildResult, {k: build.get(k, None) for k in BuildResult.__annotations__.keys()})
 
+def serialize_build(build: Build) -> SerialBuild:
+  return cast(SerialBuild, {k: build.get(k, None) for k in SerialBuild.__annotations__.keys()})
+
 def serialize_package(pkg: Package) -> SerialPackage:
   r = cast(SerialPackage, package_metadata(pkg))
   r['dependents'] = []
@@ -169,8 +180,8 @@ def serialize_package(pkg: Package) -> SerialPackage:
   for ver in pkg['versions']:
     r['versions'].append(version_metadata(ver))
     for build in ver['builds']:
-      r['builds'].append(mk_build(ver, build))
-  r['builds'].extend(pkg['builds'])
+      r['builds'].append(serialize_build(mk_build(ver, build)))
+  r['builds'].extend(map(serialize_build, pkg['builds']))
   return r
 
 def walk_versions(result: PackageResult) -> Iterable[PackageVersion]:
