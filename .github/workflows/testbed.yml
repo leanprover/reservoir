@@ -191,6 +191,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
       - name: Collect Outcomes
+        continue-on-error: true # e.g., download failures
         run: |
           scripts/testbed-collect.py \
             ${{ inputs.update-index && '--prod-cache' || '' }} \

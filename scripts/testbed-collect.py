@@ -4,6 +4,8 @@ from typing import TypedDict
 import json
 import argparse
 import shutil
+import zipfile
+import sys
 import os
 
 class Job(TypedDict):
@@ -12,17 +14,22 @@ class Job(TypedDict):
 
 TESTBED_REPO = "leanprover/reservoir"
 def query_jobs(repo: str, run_id: int, run_attempt: int = 1) -> 'list[Job]':
-  out = capture_cmd(
-    'gh', 'api', '--paginate',
-    f"repos/{repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs",
-    '-q', '.jobs[] | {id,name}'
-  )
-  return list(map(json.loads, out.splitlines()))
+  endpoint = f"repos/{repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs"
+  return list(query_github_list(endpoint, 'jobs'))
 
-def download_artifact(name: str, dir: str, run_id: int, allow_failure: bool = False):
-  return run_cmd(
-    'gh', 'run', 'download', str(run_id), '-n', name, '-D', dir,
-    allow_failure=allow_failure) == 0
+def query_artifacts(repo: str, run_id: int) -> dict[str, int]:
+  """Return the IDs of the (latest, unexpired) artifacts of a run by name."""
+  artifacts = query_github_list(f"repos/{repo}/actions/runs/{run_id}/artifacts", 'artifacts')
+  artifacts = sorted(artifacts, key=lambda a: a['created_at'])
+  return {a['name']: a['id'] for a in artifacts if not a['expired']}
+
+def download_artifact(repo: str, id: int, dir: str):
+  os.makedirs(dir, exist_ok=True)
+  archive = os.path.join(dir, f"{id}.zip")
+  download_github_api(f"repos/{repo}/actions/artifacts/{id}/zip", archive)
+  with zipfile.ZipFile(archive) as f:
+    f.extractall(dir)
+  os.remove(archive)
 
 def walk_entries(matrix: TestbedMatrix) -> Iterable[TestbedEntry]:
   for layer in matrix:
@@ -51,6 +58,8 @@ if __name__ == "__main__":
     help='repository with testbed jobs')
   parser.add_argument('--prod-cache', action='store_true',
     help='upload builds to main build cache')
+  parser.add_argument('--retries', type=int, default=GH_API_RETRIES,
+    help='max retries of a failed GitHub API request')
   parser.add_argument('-q', '--quiet', dest="verbosity", action='store_const', const=0, default=1,
     help='print no logging information')
   parser.add_argument('-v', '--verbose', dest="verbosity", action='store_const', const=2,
@@ -58,6 +67,7 @@ if __name__ == "__main__":
   args = parser.parse_args()
 
   configure_logging(args.verbosity)
+  configure_github_api(args.retries)
 
   if not S3_ENABLED:
     logging.warning("No cloud storage configured; will not retain build archives")
@@ -65,19 +75,22 @@ if __name__ == "__main__":
   jobs = query_jobs(args.repo, args.run_id, args.run_attempt)
   def find_testbed_job_id(name: str) -> int | None:
     return next((job['id'] for job in jobs if job['name'].split(' / ')[-1] == name), None)
+  artifacts = query_artifacts(args.repo, args.run_id)
 
   # Load testbed matrix
   matrix_file = args.matrix
   if matrix_file is None:
     matrix_file = os.path.join(args.results, 'matrix.json')
     if not os.path.exists(matrix_file):
-      download_artifact('matrix', args.results, args.run_id)
+      download_artifact(args.repo, artifacts['matrix'], args.results)
   with open(matrix_file, 'r') as f:
     matrix: TestbedMatrix = json.load(f)
   entries = list(walk_entries(matrix))
   logging.info(f"Testbed entries: {len(entries)}")
 
   # Collect results
+  num_failures = 0
+  rate_limited = False
   num_opt_outs = 0
   num_build_results = 0
   results: TestbedResults = list[TestbedResult]()
@@ -90,7 +103,20 @@ if __name__ == "__main__":
       continue
     url = f"https://github.com/{TESTBED_REPO}/actions/runs/{args.run_id}/job/{jobId}#step:4:1"
     artifact_dir = os.path.join(args.results, entry['artifact'])
-    if not download_artifact(entry['artifact'], artifact_dir, args.run_id, allow_failure=True):
+    artifact_id = artifacts.get(entry['artifact'], None)
+    if artifact_id is None:
+      logging.warning(f"[{entry['jobName']}] No artifact found")
+      continue
+    if rate_limited:
+      num_failures += 1
+      continue
+    try:
+      download_artifact(args.repo, artifact_id, artifact_dir)
+    except (GitHubError, zipfile.BadZipFile) as e:
+      logging.error(f"[{entry['jobName']}] Failed to download artifact: {e}")
+      shutil.rmtree(artifact_dir, ignore_errors=True)
+      rate_limited = isinstance(e, GitHubRateLimitError)
+      num_failures += 1
       continue
     result_file = os.path.join(artifact_dir, 'result.json')
     try:
@@ -136,5 +162,9 @@ if __name__ == "__main__":
 
   # Output results
   result_file = ifnone(args.output, os.path.join(args.results, 'results.json'))
-  with open(args.output, 'w') as f:
+  with open(result_file, 'w') as f:
     f.write(json.dumps(results, indent=2))
+
+  if num_failures > 0:
+    logging.error(f"Failed to download {num_failures} artifacts")
+    sys.exit(1)
