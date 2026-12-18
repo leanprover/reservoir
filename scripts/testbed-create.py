@@ -69,6 +69,8 @@ if __name__ == "__main__":
     help='file containing repos to exclude')
   parser.add_argument('-o', '--output',
     help='file to output the bundle manifest')
+  parser.add_argument('--retries', type=int, default=GH_API_RETRIES,
+    help='max consecutive retries of failed GitHub API requests')
   parser.add_argument('-q', '--quiet', dest="verbosity", action='store_const', const=0, default=1,
     help='print no logging information')
   parser.add_argument('-v', '--verbose', dest="verbosity", action='store_const', const=2,
@@ -76,6 +78,7 @@ if __name__ == "__main__":
   args = parser.parse_args()
 
   configure_logging(args.verbosity)
+  configure_github_api(args.retries)
 
   exclusions = set[str]()
   with open(args.exclusions, 'r') as f:

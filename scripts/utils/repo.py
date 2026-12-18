@@ -1,5 +1,9 @@
+# Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
+# Author(s): Mac Malone, Claude Code
 import os
 import json
+import time
 import logging
 import requests
 from typing import Container, Collection, TypedDict, Any
@@ -83,25 +87,104 @@ GH_TOKEN = os.getenv('GH_TOKEN', None)
 if GH_TOKEN is not None:
   GH_API_HEADERS['Authorization'] = f"Bearer {GH_TOKEN}"
 
+GH_API_TIMEOUT = 60
+GH_API_MAX_WAIT = 300
+GH_API_RETRIES = 3
+_gh_api_retries = GH_API_RETRIES
+# the number of consecutive failed GitHub API requests
+_gh_api_failures = 0
+
+def configure_github_api(retries: int):
+  """Set the number of consecutive failed GitHub API requests that are retried."""
+  global _gh_api_retries
+  _gh_api_retries = retries
+
+class GitHubError(RuntimeError):
+  pass
+
+class GitHubRateLimitError(GitHubError):
+  pass
+
+def github_request(method: str, url: str, output: str | None = None, **kwargs: Any) -> requests.Response:
+  """
+  Send a GitHub API request and return its successful response.
+  Transient failures and short rate limits are retried with a backoff
+  until the configured number of requests have failed in a row (across calls).
+  If `output` is set, the body of the response is written to that file.
+  """
+  global _gh_api_failures
+  while True:
+    malformed = False
+    try:
+      resp = GH_API_SESSION.request(method, url,
+        headers=GH_API_HEADERS, timeout=GH_API_TIMEOUT, stream=output is not None, **kwargs)
+      if output is not None and resp.status_code == 200:
+        with open(output, 'wb') as f:
+          for chunk in resp.iter_content(1024*1024):
+            f.write(chunk)
+    except requests.RequestException as e:
+      failure = "GitHub API request failed"
+      error = str(e)
+      delay = 2 ** (_gh_api_failures + 1)
+    else:
+      # the target of a redirect (e.g., of a download) lacks the rate limit headers
+      headers = (resp.history[0] if resp.history else resp).headers
+      resource = headers.get('x-ratelimit-resource', '?')
+      usage = f"{headers.get('x-ratelimit-used', '?')}/{headers.get('x-ratelimit-limit', '?')}"
+      remaining = headers.get('x-ratelimit-remaining', None)
+      reset = headers.get('x-ratelimit-reset', None)
+      reset_time = '?' if reset is None else fmt_timestamp(int(reset))
+      retry_after = headers.get('retry-after', None)
+      logging.debug(
+        f"GitHub API usage: {usage} of {resource} ({ifnone(remaining, '?')} remaining), "
+        f"resets {reset_time}, retry after {ifnone(retry_after, '?')}")
+      if resp.status_code == 200:
+        _gh_api_failures = 0
+        return resp
+      failure = f"GitHub API request failed ({resp.status_code})"
+      try:
+        error = resp.json()['message']
+      except (requests.exceptions.JSONDecodeError, KeyError, TypeError):
+        error = "malformed response"
+        malformed = True
+      delay = None
+      if resp.status_code in (500, 502, 503, 504):
+        delay = 2 ** (_gh_api_failures + 1)
+      elif resp.status_code in (403, 429):
+        if retry_after is not None:
+          delay = float(retry_after)
+        elif remaining == '0' and reset is not None:
+          delay = max(0, int(reset) - time.time()) + 1
+        elif 'secondary rate limit' in error.lower():
+          delay = 60
+      if delay is None:
+        if malformed:
+          error = f"{error}: {resp.text}"
+        raise GitHubError(f"{failure}: {error}")
+      if delay > GH_API_MAX_WAIT:
+        raise GitHubRateLimitError(f"GitHub API rate limit exceeded ({resp.status_code}): {error}")
+    if _gh_api_failures >= _gh_api_retries:
+      if malformed:
+        error = f"{error}: {resp.text}"
+      raise GitHubError(f"{failure} after {_gh_api_failures} retries: {error}")
+    _gh_api_failures += 1
+    logging.warning(f"{failure}. Retrying in {round(delay)}s ({_gh_api_failures}/{_gh_api_retries}): {error}")
+    time.sleep(delay)
+
 def query_github_api(endpoint: str, fields: dict[str, Any] | None = None, method: str = "GET") -> Any:
   url=f"https://api.github.com/{endpoint}"
   if method == "GET":
-    resp = GH_API_SESSION.get(url, params=fields, headers=GH_API_HEADERS)
+    resp = github_request(method, url, params=fields)
   else:
-    resp = GH_API_SESSION.post(url, data=json.dumps(fields), headers=GH_API_HEADERS)
-  resource = resp.headers.get('x-ratelimit-resource', '?')
-  usage = f"{resp.headers.get('x-ratelimit-used', '?')}/{resp.headers.get('x-ratelimit-limit', '?')}"
-  reset = resp.headers.get('x-ratelimit-reset', '?')
-  if reset != '?':
-    reset = fmt_timestamp(int(reset))
-  logging.debug(f"GitHub API usage: {usage} of {resource}, resets {reset}")
+    resp = github_request(method, url, data=json.dumps(fields))
   try:
-    content = resp.json()
+    return resp.json()
   except requests.exceptions.JSONDecodeError:
-    raise RuntimeError(f"GitHub API request failed ({resp.status_code}); malformed response: {resp.text}")
-  if resp.status_code != 200:
-    raise RuntimeError(f"GitHub API request failed ({resp.status_code}): {content.get('message', resp.text)}")
-  return content
+    raise GitHubError(f"GitHub API request failed ({resp.status_code}); malformed response: {resp.text}")
+
+def download_github_api(endpoint: str, output: str):
+  """Download the body of a GitHub API response to a file."""
+  github_request("GET", f"https://api.github.com/{endpoint}", output=output)
 
 def query_github_graphql(query: str, variables: dict) -> Any:
   return query_github_api("graphql", {"query": query, "variables": variables}, "POST")
@@ -118,6 +201,16 @@ def query_github_results(limit: int, endpoint: str, params: dict[str, Any]) -> I
     params['per_page'] = limit
     res = query_github_api(endpoint, params)
     yield from res['items']
+
+def query_github_list(endpoint: str, key: str) -> Iterable[Any]:
+  """Return the items across all pages of a GitHub API list stored under `key`."""
+  params = {'page': 1, 'per_page': 100}
+  while True:
+    items = query_github_api(endpoint, params)[key]
+    yield from items
+    if len(items) < 100:
+      break
+    params['page'] += 1
 
 def query_repo_data(items: Iterable[str]) -> Iterable[Repo | None]:
   for page in paginate(items, 100):
