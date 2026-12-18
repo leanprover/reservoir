@@ -90,9 +90,11 @@ if GH_TOKEN is not None:
 GH_API_TIMEOUT = 60
 GH_API_MAX_WAIT = 300
 GH_API_RETRIES = 3
+# the number of consecutive failed GitHub API requests
+_gh_api_failures = 0
 
 def configure_github_api(retries: int):
-  """Set the number of times a failed GitHub API request is retried."""
+  """Set the number of consecutive failed GitHub API requests that are retried."""
   global GH_API_RETRIES
   GH_API_RETRIES = retries
 
@@ -102,20 +104,16 @@ class GitHubError(RuntimeError):
 class GitHubRateLimitError(GitHubError):
   pass
 
-def github_error_message(resp: requests.Response) -> str:
-  try:
-    return resp.json().get('message', resp.text)
-  except (requests.exceptions.JSONDecodeError, AttributeError):
-    return f"malformed response: {resp.text}"
-
 def github_request(method: str, url: str, output: str | None = None, **kwargs: Any) -> requests.Response:
   """
   Send a GitHub API request and return its successful response.
-  Transient failures and short rate limits are retried with a backoff.
+  Transient failures and short rate limits are retried with a backoff
+  until `GH_API_RETRIES` requests have failed in a row (across calls).
   If `output` is set, the body of the response is written to that file.
   """
-  attempt = 0
+  global _gh_api_failures
   while True:
+    malformed = False
     try:
       resp = GH_API_SESSION.request(method, url,
         headers=GH_API_HEADERS, timeout=GH_API_TIMEOUT, stream=output is not None, **kwargs)
@@ -126,24 +124,31 @@ def github_request(method: str, url: str, output: str | None = None, **kwargs: A
     except requests.RequestException as e:
       failure = "GitHub API request failed"
       error = str(e)
-      delay = 2 ** (attempt + 1)
+      delay = 2 ** (_gh_api_failures + 1)
     else:
-      resource = resp.headers.get('x-ratelimit-resource', '?')
-      usage = f"{resp.headers.get('x-ratelimit-used', '?')}/{resp.headers.get('x-ratelimit-limit', '?')}"
-      remaining = resp.headers.get('x-ratelimit-remaining', None)
-      reset = resp.headers.get('x-ratelimit-reset', None)
+      # the target of a redirect (e.g., of a download) lacks the rate limit headers
+      headers = (resp.history[0] if resp.history else resp).headers
+      resource = headers.get('x-ratelimit-resource', '?')
+      usage = f"{headers.get('x-ratelimit-used', '?')}/{headers.get('x-ratelimit-limit', '?')}"
+      remaining = headers.get('x-ratelimit-remaining', None)
+      reset = headers.get('x-ratelimit-reset', None)
       reset_time = '?' if reset is None else fmt_timestamp(int(reset))
-      retry_after = resp.headers.get('retry-after', None)
+      retry_after = headers.get('retry-after', None)
       logging.debug(
         f"GitHub API usage: {usage} of {resource} ({ifnone(remaining, '?')} remaining), "
         f"resets {reset_time}, retry after {ifnone(retry_after, '?')}")
       if resp.status_code == 200:
+        _gh_api_failures = 0
         return resp
       failure = f"GitHub API request failed ({resp.status_code})"
-      error = github_error_message(resp)
+      try:
+        error = resp.json()['message']
+      except (requests.exceptions.JSONDecodeError, KeyError, TypeError):
+        error = "malformed response"
+        malformed = True
       delay = None
       if resp.status_code in (500, 502, 503, 504):
-        delay = 2 ** (attempt + 1)
+        delay = 2 ** (_gh_api_failures + 1)
       elif resp.status_code in (403, 429):
         if retry_after is not None:
           delay = float(retry_after)
@@ -152,13 +157,17 @@ def github_request(method: str, url: str, output: str | None = None, **kwargs: A
         elif 'secondary rate limit' in error.lower():
           delay = 60
       if delay is None:
+        if malformed:
+          error = f"{error}: {resp.text}"
         raise GitHubError(f"{failure}: {error}")
       if delay > GH_API_MAX_WAIT:
         raise GitHubRateLimitError(f"GitHub API rate limit exceeded ({resp.status_code}): {error}")
-    if attempt >= GH_API_RETRIES:
-      raise GitHubError(f"{failure} after {attempt} retries: {error}")
-    attempt += 1
-    logging.warning(f"{failure}. Retrying in {round(delay)}s ({attempt}/{GH_API_RETRIES}): {error}")
+    if _gh_api_failures >= GH_API_RETRIES:
+      if malformed:
+        error = f"{error}: {resp.text}"
+      raise GitHubError(f"{failure} after {_gh_api_failures} retries: {error}")
+    _gh_api_failures += 1
+    logging.warning(f"{failure}. Retrying in {round(delay)}s ({_gh_api_failures}/{GH_API_RETRIES}): {error}")
     time.sleep(delay)
 
 def query_github_api(endpoint: str, fields: dict[str, Any] | None = None, method: str = "GET") -> Any:

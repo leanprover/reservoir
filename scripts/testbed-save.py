@@ -41,7 +41,7 @@ if __name__ == "__main__":
     const='https://reservoir.lean-lang.org',
     help="delete processed registrations from the Reservoir API")
   parser.add_argument('--retries', type=int, default=GH_API_RETRIES,
-    help='max retries of a failed GitHub API request')
+    help='max consecutive retries of failed GitHub API requests')
   parser.add_argument('-q', '--quiet', dest="verbosity", action='store_const', const=0, default=1,
     help='print no logging information')
   parser.add_argument('-v', '--verbose', dest="verbosity", action='store_const', const=2,

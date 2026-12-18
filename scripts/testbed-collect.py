@@ -59,7 +59,7 @@ if __name__ == "__main__":
   parser.add_argument('--prod-cache', action='store_true',
     help='upload builds to main build cache')
   parser.add_argument('--retries', type=int, default=GH_API_RETRIES,
-    help='max retries of a failed GitHub API request')
+    help='max consecutive retries of failed GitHub API requests')
   parser.add_argument('-q', '--quiet', dest="verbosity", action='store_const', const=0, default=1,
     help='print no logging information')
   parser.add_argument('-v', '--verbose', dest="verbosity", action='store_const', const=2,
@@ -70,7 +70,7 @@ if __name__ == "__main__":
   configure_github_api(args.retries)
 
   if not S3_ENABLED:
-    logging.warning("No cloud storage configured; will not retain build archives")
+    logging.warning("No cloud storage configured. Build archives will not be saved.")
 
   jobs = query_jobs(args.repo, args.run_id, args.run_attempt)
   def find_testbed_job_id(name: str) -> int | None:
@@ -82,7 +82,10 @@ if __name__ == "__main__":
   if matrix_file is None:
     matrix_file = os.path.join(args.results, 'matrix.json')
     if not os.path.exists(matrix_file):
-      download_artifact(args.repo, artifacts['matrix'], args.results)
+      matrix_id = artifacts.get('matrix', None)
+      if matrix_id is None:
+        raise RuntimeError("Matrix artifact not found")
+      download_artifact(args.repo, matrix_id, args.results)
   with open(matrix_file, 'r') as f:
     matrix: TestbedMatrix = json.load(f)
   entries = list(walk_entries(matrix))
