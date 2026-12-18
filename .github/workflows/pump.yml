@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Lean FRO LLC. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
+# Author(s): Mac Malone, Claude Code
+
+name: Pump
+
+# A placeholder for the workflow which runs the testbed on Pump.
+# GitHub only dispatches a workflow which exists on the default branch,
+# so this enables the workflow of a branch to be dispatched before it is merged.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  placeholder:
+    name: Placeholder
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report
+        run: echo "::notice::The Pump workflow is not yet available on this branch."
