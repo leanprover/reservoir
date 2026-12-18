@@ -17,7 +17,7 @@ const findBuild = (pkg: Package) => (
       <li v-for="pkg in props.list" :key="pkg.fullName">
         <Tippy class="text" :on-show="() => { if (!pkg.description) return false }">
           <NuxtLink class="soft-link card" :to="pkgLink(pkg)">
-            <BuildOutcome class="prefix icon" :build="findBuild(pkg)" :mark-outdated="true"/>
+            <BuildOutcome class="prefix icon" :build="findBuild(pkg)" :mark-outdated="true" :link="false"/>
             <div class="info">
               <div class="name">{{ pkg.name }}</div>
               <ForwardIcon class="suffix icon"/>

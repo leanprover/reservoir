@@ -4,7 +4,14 @@ import FailIcon from '~icons/eva/close-outline'
 import PassIcon from '~icons/eva/checkmark-outline'
 import { Tippy } from 'vue-tippy'
 
-const props = defineProps<{build?: Build | null, markOutdated?: boolean, latest?: boolean, packageToolchain?: boolean}>()
+// `link` must be disabled when the outcome is itself within a link (HTML forbids nesting them)
+const props = withDefaults(defineProps<{
+  build?: Build | null, 
+  markOutdated?: boolean, 
+  latest?: boolean, 
+  packageToolchain?: boolean, 
+  link?: boolean
+}>(), {link: true})
 const build = computed<Build | {[_ in keyof Build]?: undefined}>(() => props.build || {});
 
 const outcomeIcon = computed(() => {
@@ -37,7 +44,7 @@ const outcomeClass = computed(() => {
 
 <template>
 <Tippy class="build-outcome">
-  <NuxtLink v-if="build.url" :to="build.url" custom>
+  <NuxtLink v-if="build.url && link" :to="build.url">
     <div class="build-outcome-icon" :class="[outcomeClass]">
       <component width="80%" height="80%" :is="outcomeIcon"/>
     </div>
@@ -82,6 +89,11 @@ const outcomeClass = computed(() => {
   a, .build-outcome-icon {
     width: 100%;
     height: 100%;
+  }
+
+  a {
+    display: block;
+    margin: 0;
   }
 
   a:focus {
