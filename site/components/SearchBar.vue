@@ -16,7 +16,7 @@ onUnmounted(() => {
   window.removeEventListener('keyup', keyHandler)
 })
 
-type PackageResult = Package &
+type PackageResult = PackageSummary &
   {highlightedName: VNode, highlightedDescription: VNode | null}
 
 const highlightSpan = (text: string, start: number, end: number): VNode => {
@@ -28,14 +28,37 @@ const highlightSpan = (text: string, start: number, end: number): VNode => {
 }
 
 const query = ref()
-const selectedPkg = ref<Package>()
-const filteredPkgs = ref<Package[]>(packages)
-const filter = (event: AutoCompleteCompleteEvent) => {
+const selectedPkg = shallowRef<PackageSummary>()
+const filteredPkgs = shallowRef<PackageResult[]>([])
+const cachedPkgs = useNuxtData<PackageSummary[]>(manifestChunks.search.key)
+// the payload of the package list holds the index too, and links to the list prefetch it
+const fetchPkgs = async (): Promise<PackageSummary[]> => {
+  const payload = await loadPayload('/packages').catch(() => null)
+  return payload?.data[manifestChunks.search.key] ?? await manifestChunks.search.load()
+}
+let loadingPkgs: Promise<PackageSummary[]> | undefined
+// fetch the search index on first use rather than with every page
+const loadPkgs = () => {
+  if (!loadingPkgs) {
+    loadingPkgs = cachedPkgs.data.value
+      ? Promise.resolve(toRaw(cachedPkgs.data.value))
+      : fetchPkgs()
+    // a failed fetch is retried on the next use
+    loadingPkgs.catch(() => loadingPkgs = undefined)
+  }
+  return loadingPkgs
+}
+const preloadPkgs = () => {
+  loadPkgs().catch(() => {})
+}
+const filter = async (event: AutoCompleteCompleteEvent) => {
   const q = event.query.toLowerCase()
+  // without the index there is nothing to suggest, but the query can still be submitted
+  const packages = await loadPkgs().catch(() => [])
   const results = packages.reduce<PackageResult[]>((pkgs, pkg) => {
     const idx = pkg.name.toLowerCase().indexOf(q)
     if (idx > -1) {
-      const result = Object.assign(pkg, {
+      const result = Object.assign({}, pkg, {
         highlightedName: highlightSpan(pkg.name, idx, idx+q.length),
         highlightedDescription: pkg.description ? h('span', pkg.description) : null
       })
@@ -44,7 +67,7 @@ const filter = (event: AutoCompleteCompleteEvent) => {
     }
     const fullIdx = pkg.fullName.toLowerCase().indexOf(q)
     if (fullIdx > -1) {
-      const result = Object.assign(pkg, {
+      const result = Object.assign({}, pkg, {
         highlightedName: highlightSpan(pkg.fullName, fullIdx, fullIdx+q.length),
         highlightedDescription:  pkg.description ? h('span', pkg.description) : null
       })
@@ -53,8 +76,8 @@ const filter = (event: AutoCompleteCompleteEvent) => {
     }
     if (pkg.description) {
       const descrIdx = pkg.description.toLowerCase().indexOf(q)
-      if (descrIdx && descrIdx > -1) {
-        const result = Object.assign(pkg, {
+      if (descrIdx > -1) {
+        const result = Object.assign({}, pkg, {
           highlightedName: h('span', pkg.name),
           highlightedDescription: highlightSpan(pkg.description, descrIdx, descrIdx+q.length)
         })
@@ -75,7 +98,7 @@ const onChange = (event: AutoCompleteChangeEvent) => {
     selectedPkg.value = event.value
   }
 }
-const commit = (event: Event, clickedPkg?: Package) => {
+const commit = (event: Event, clickedPkg?: PackageSummary) => {
   event.preventDefault()
   const pkg = clickedPkg ?? selectedPkg.value
   if (pkg) {
@@ -100,7 +123,7 @@ const commit = (event: Event, clickedPkg?: Package) => {
         class="search-control" panelClass="search-panel"
         placeholder="Press 'S' to start searching..." optionLabel="name"
         v-model="query" :suggestions="filteredPkgs" :autoOptionFocus="false"
-        @complete="filter" @change="onChange" @keyup.enter="commit"
+        @complete="filter" @change="onChange" @keyup.enter="commit" @focus="preloadPkgs"
         :virtualScrollerOptions="{ itemSize: 50 }">
         <template #option="slotProps">
           <div @click="commit($event, slotProps.option)">

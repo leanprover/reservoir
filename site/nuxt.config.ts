@@ -1,5 +1,3 @@
-import {packages, pkgLink} from './utils/manifest'
-
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   app: {
@@ -43,20 +41,22 @@ export default defineNuxtConfig({
       download: true,
     }],
   ],
+  // Nuxt fetches the payload of a page it is told is prerendered, as each of the site's is
+  routeRules: { '/**': { prerender: true } },
   nitro: {
     prerender: {
-      failOnError: false,
+      failOnError: true,
       autoSubfolderIndex: false,
-      routes: ["/", ...packages.map(pkgLink)],
+      routes: ["/"],
+      // routes with a query are never written to disk
+      ignore: [/\?/],
     },
     hooks: {
-      'rollup:before'(_nitro, config) {
-        // remove Nitro's `@rollup/plugin-inject`,
-        // which creates a sourcemap for the manifest
-        if (Array.isArray(config.plugins)) {
-          config.plugins = config.plugins.filter(p =>
-            !(p && 'name' in p && p.name === 'inject')
-          )
+      // the sitemap module lists what a route's `_sitemap` says
+      'prerender:generate'(route: { route: string, fileName?: string, _sitemap?: object }) {
+        // a route is named by its decoded path, which a sitemap must not list as is
+        if (route.fileName?.endsWith('.html')) {
+          route._sitemap = { ...route._sitemap, loc: encodeURI(route.route) }
         }
       },
     },
@@ -74,6 +74,9 @@ export default defineNuxtConfig({
     failOnError: false,
     fetchRemoteUrls: false,
     skipInspections: ['link-text', 'absolute-site-urls'],
+    // a link with a query leads to a route that is not prerendered
+    // (a pattern is accepted, though the option's type lists only strings)
+    excludeLinks: [/\?/ as unknown as string],
   },
   ogImage: {
     runtimeCacheStorage: false,

@@ -1,6 +1,6 @@
 # Reservoir outputs
 /testbed
-/site/manifest.json
+/site/bundle
 /deploy.json
 
 # Node dependencies
