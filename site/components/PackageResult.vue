@@ -5,6 +5,7 @@ import GitHubIcon from '~icons/mdi/github'
 const props = defineProps<{pkg: PackageSummary}>()
 const pkg = computed(() => props.pkg)
 const build = computed(() => pkg.value.build)
+const homepage = computed(() => homepageLink(pkg.value.homepage))
 </script>
 
 <template>
@@ -20,8 +21,8 @@ const build = computed(() => pkg.value.build)
       <em v-else>No description provided.</em>
     </p>
     <ul class="links">
-      <li v-if="pkg.homepage">
-        <a class="hard-link" :href="pkg.homepage">
+      <li v-if="homepage">
+        <a class="hard-link" :href="homepage">
           <HomepageIcon class="icon"/>
           <span class="label">Homepage</span>
         </a>

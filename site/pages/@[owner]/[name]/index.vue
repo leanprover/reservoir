@@ -12,6 +12,7 @@ const props = defineProps<{package: Package}>()
 const toolchains = useToolchains()
 const pkg = computed(() => props.package)
 const pkgVer = computed(() => pkg.value.versions.at(0))
+const homepage = computed(() => homepageLink(pkg.value.homepage))
 
 const formatLicense = (id: string | null) => {
   switch (id && id.toLowerCase()) {
@@ -124,11 +125,11 @@ const {data: readme} = await useFetch<string>(readmeUrl)
           </li>
         </ul>
       </div>
-      <div class="main-link" v-if="pkg.homepage">
+      <div class="main-link" v-if="homepage">
         <h4>HOMEPAGE</h4>
         <div>
           <HomepageIcon class="icon"/>
-          <a class="hard-link" :href="pkg.homepage">{{ pkg.homepage.split('://')[1] }}</a>
+          <a class="hard-link" :href="homepage">{{ pkg.homepage?.replace(/^\w+:\/\//, '') }}</a>
         </div>
       </div>
       <div class="main-link">

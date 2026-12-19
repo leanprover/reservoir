@@ -41,6 +41,8 @@ export default defineNuxtConfig({
       download: true,
     }],
   ],
+  // Nuxt fetches the payload of a page it is told is prerendered, as each of the site's is
+  routeRules: { '/**': { prerender: true } },
   nitro: {
     prerender: {
       failOnError: true,
@@ -48,6 +50,15 @@ export default defineNuxtConfig({
       routes: ["/"],
       // routes with a query are never written to disk
       ignore: [/\?/],
+    },
+    hooks: {
+      // the sitemap module lists what a route's `_sitemap` says
+      'prerender:generate'(route: { route: string, fileName?: string, _sitemap?: object }) {
+        // a route is named by its decoded path, which a sitemap must not list as is
+        if (route.fileName?.endsWith('.html')) {
+          route._sitemap = { ...route._sitemap, loc: encodeURI(route.route) }
+        }
+      },
     },
   },
   site: {
@@ -63,6 +74,9 @@ export default defineNuxtConfig({
     failOnError: false,
     fetchRemoteUrls: false,
     skipInspections: ['link-text', 'absolute-site-urls'],
+    // a link with a query leads to a route that is not prerendered
+    // (a pattern is accepted, though the option's type lists only strings)
+    excludeLinks: [/\?/ as unknown as string],
   },
   ogImage: {
     runtimeCacheStorage: false,

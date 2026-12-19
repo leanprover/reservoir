@@ -102,15 +102,19 @@ export interface PackageSummary extends PackageInfo {
   build: Build | null
 }
 
-/** What a package page needs to know about a dependency or dependent. */
-export interface RelatedPackage extends PackageSummary {
+/**
+ * What a package page shows of a dependency or dependent.
+ * To show more, add it here and to `summarize_dep` in `scripts/bundle.py`.
+ */
+export interface DepSummary extends PackageId {
+  description: string | null
   /** Tags of the revisions the package's dependencies refer to. */
   tags: Record<string, string>
 }
 
 /** A package together with the other packages its page refers to. */
 export interface PackageData extends Package {
-  related: Record<string, RelatedPackage>
+  related: Record<string, DepSummary>
 }
 
 export interface HomeData {
@@ -134,7 +138,33 @@ export function pkgLink(pkg: PackageId) {
   return rawPkgLink(pkg.owner, pkg.name)
 }
 
+/**
+ * The link for a package's homepage, whose author may have left out the scheme.
+ * `undefined` if the homepage is not a web address the site can link to.
+ */
+export function homepageLink(homepage: string | null): string | undefined {
+  if (!homepage) return undefined
+  try {
+    const url = new URL(homepage.includes('://') ? homepage : `https://${homepage}`)
+    // the prerenderer and the link checker fail on a link that does not decode
+    decodeURI(url.href)
+    // with credentials, it is something else taken for an address, such as `mailto:me@example.com`
+    return /^https?:$/.test(url.protocol) && !url.username ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The location of a package's chunk within the split manifest. */
 export function pkgChunk(owner: string, name: string) {
   return `packages/${encodeURIComponent(owner.toLowerCase())}/${encodeURIComponent(name.toLowerCase())}`
+}
+
+/** The URL the chunks of the split manifest are published under. */
+export const manifestBaseURL = '/_manifest'
+
+/** The URL a chunk of the split manifest is published at. */
+export function chunkURL(path: string) {
+  // the name of a chunk's file may itself contain escapes
+  return `${manifestBaseURL}/${path.split('/').map(encodeURIComponent).join('/')}.json`
 }

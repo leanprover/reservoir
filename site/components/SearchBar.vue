@@ -31,14 +31,30 @@ const query = ref()
 const selectedPkg = shallowRef<PackageSummary>()
 const filteredPkgs = shallowRef<PackageResult[]>([])
 const cachedPkgs = useNuxtData<PackageSummary[]>(manifestChunks.search.key)
+// the payload of the package list holds the index too, and links to the list prefetch it
+const fetchPkgs = async (): Promise<PackageSummary[]> => {
+  const payload = await loadPayload('/packages').catch(() => null)
+  return payload?.data[manifestChunks.search.key] ?? await manifestChunks.search.load()
+}
 let loadingPkgs: Promise<PackageSummary[]> | undefined
 // fetch the search index on first use rather than with every page
-const loadPkgs = () => loadingPkgs ??= cachedPkgs.data.value
-  ? Promise.resolve(toRaw(cachedPkgs.data.value))
-  : manifestChunks.search.load()
+const loadPkgs = () => {
+  if (!loadingPkgs) {
+    loadingPkgs = cachedPkgs.data.value
+      ? Promise.resolve(toRaw(cachedPkgs.data.value))
+      : fetchPkgs()
+    // a failed fetch is retried on the next use
+    loadingPkgs.catch(() => loadingPkgs = undefined)
+  }
+  return loadingPkgs
+}
+const preloadPkgs = () => {
+  loadPkgs().catch(() => {})
+}
 const filter = async (event: AutoCompleteCompleteEvent) => {
   const q = event.query.toLowerCase()
-  const packages = await loadPkgs()
+  // without the index there is nothing to suggest, but the query can still be submitted
+  const packages = await loadPkgs().catch(() => [])
   const results = packages.reduce<PackageResult[]>((pkgs, pkg) => {
     const idx = pkg.name.toLowerCase().indexOf(q)
     if (idx > -1) {
@@ -60,7 +76,7 @@ const filter = async (event: AutoCompleteCompleteEvent) => {
     }
     if (pkg.description) {
       const descrIdx = pkg.description.toLowerCase().indexOf(q)
-      if (descrIdx && descrIdx > -1) {
+      if (descrIdx > -1) {
         const result = Object.assign({}, pkg, {
           highlightedName: h('span', pkg.name),
           highlightedDescription: highlightSpan(pkg.description, descrIdx, descrIdx+q.length)
@@ -107,7 +123,7 @@ const commit = (event: Event, clickedPkg?: PackageSummary) => {
         class="search-control" panelClass="search-panel"
         placeholder="Press 'S' to start searching..." optionLabel="name"
         v-model="query" :suggestions="filteredPkgs" :autoOptionFocus="false"
-        @complete="filter" @change="onChange" @keyup.enter="commit" @focus="loadPkgs"
+        @complete="filter" @change="onChange" @keyup.enter="commit" @focus="preloadPkgs"
         :virtualScrollerOptions="{ itemSize: 50 }">
         <template #option="slotProps">
           <div @click="commit($event, slotProps.option)">

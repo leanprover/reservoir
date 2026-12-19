@@ -27,6 +27,6 @@ export function loadPackageSummaries(): PackageSummary[] {
 
 /** Reads the package aliases. For build-time (Node) code only. */
 export function loadAliases(): Record<string, string> {
-  aliases ??= readBundle<Record<string, string>>('index/aliases.json')
+  aliases ??= readBundle<{ data: Record<string, string> }>('index/aliases.json').data
   return aliases
 }

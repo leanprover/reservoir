@@ -25,7 +25,14 @@ const html = computed(() => {
   const ensureBaseUrl = (node: HAST.Element, urlProp: string) => {
     const url = node.properties[urlProp]
     if (typeof url === 'string') {
-      node.properties[urlProp] = new URL(url, props.baseUrl).toString()
+      try {
+        const absUrl = new URL(url, props.baseUrl).toString()
+        // the prerenderer and the link checker fail on a link that does not decode
+        if (urlProp === 'href') decodeURI(absUrl)
+        node.properties[urlProp] = absUrl
+      } catch {
+        delete node.properties[urlProp]
+      }
     }
   }
   return unified()

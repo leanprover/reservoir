@@ -3,17 +3,14 @@
 // Author(s): Mac Malone, Claude Code
 import { join } from 'node:path'
 import { defineNuxtModule } from 'nuxt/kit'
-import { pkgLink } from '../../utils/manifest'
+import { manifestBaseURL, pkgLink } from '../../utils/manifest'
 import { bundleDir, loadPackageSummaries } from './data'
-
-/** The URL the shared chunks are published under. */
-export const manifestBaseURL = '/_manifest'
 
 /**
  * Provides the site chunks of the bundle to the site.
  *
  * Pages read chunks from `runtimeConfig.manifestDir` while prerendering.
- * The shared chunks are also published for the browser to fetch.
+ * The chunks are also published for the browser to fetch.
  */
 export default defineNuxtModule({
   meta: {
@@ -23,7 +20,7 @@ export default defineNuxtModule({
     const dir = join(bundleDir, 'site')
     nuxt.options.runtimeConfig.manifestDir = dir
     nuxt.options.nitro.publicAssets ||= []
-    nuxt.options.nitro.publicAssets.push({ dir: join(dir, 'shared'), baseURL: manifestBaseURL, maxAge: 0 })
+    nuxt.options.nitro.publicAssets.push({ dir, baseURL: manifestBaseURL, maxAge: 0 })
 
     nuxt.hook('prerender:routes', ({ routes }) => {
       for (const pkg of loadPackageSummaries()) {

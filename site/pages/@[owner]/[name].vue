@@ -6,11 +6,11 @@ const pkg = await usePackageData(owner, name)
 
 definePageMeta({
   layout: 'page',
-  middleware: 'package-case',
 })
 
 if (pkg.owner !== owner || pkg.name !== name) {
-  navigateTo(pkgLink(pkg), { replace: true })
+  // the same tab of the package under its own name
+  navigateTo({ name: route.name!, params: { owner: pkg.owner, name: pkg.name }, query: route.query, hash: route.hash }, { replace: true })
 }
 
 useHead({

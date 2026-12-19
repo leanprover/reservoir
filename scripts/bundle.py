@@ -3,12 +3,18 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 # Author(s): Mac Malone, Claude Code
 from utils import *
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 from urllib.parse import quote
 import argparse
 import json
 import os
 import shutil
+
+class Manifest(TypedDict):
+  bundledAt: str
+  toolchains: list[Toolchain]
+  packages: list[SerialPackage]
+  packageAliases: dict[str, str]
 
 def mk_dependent(pkg: SerialPackage, dep: Dependency) -> Dependent:
   return {
@@ -23,7 +29,7 @@ def mk_dependent(pkg: SerialPackage, dep: Dependency) -> Dependent:
     'url': dep.get('url', None),
   }
 
-def bundle_index(path: str):
+def bundle_index(path: str) -> Manifest:
   # Query toolchains
   toolchains = query_toolchains()
   toolchain_sort_keys = dict((t['name'], toolchain_sort_key(t)) for t in toolchains)
@@ -75,7 +81,45 @@ def bundle_index(path: str):
     'packageAliases': serialize_aliases(aliases),
   }
 
-def toolchain_info(toolchains: list[Toolchain]):
+# The shapes of the site's chunks, which `site/utils/manifest.ts` declares for the site
+
+class ToolchainInfo(TypedDict):
+  latest: Toolchain
+  latestStable: Toolchain
+  recent: list[Toolchain]
+
+class PackageSummary(TypedDict):
+  name: str
+  owner: str
+  fullName: str
+  description: str | None
+  keywords: list[str] | None
+  homepage: str | None
+  license: str | None
+  createdAt: str
+  updatedAt: str
+  stars: int
+  version: str | None
+  repoUrl: str | None
+  build: SerialBuild | None
+
+class HomeData(TypedDict):
+  popular: list[PackageSummary]
+  created: list[PackageSummary]
+  updated: list[PackageSummary]
+
+class DepSummary(TypedDict):
+  name: str
+  owner: str
+  description: str | None
+  tags: dict[str, str]
+
+class PackageData(SerialPackage):
+  related: dict[str, DepSummary]
+
+SiteChunk = ToolchainInfo | list[PackageSummary] | HomeData | PackageData
+
+def toolchain_info(toolchains: list[Toolchain]) -> ToolchainInfo:
   """
   Returns the toolchains the site singles out: the latest, the latest stable,
   and the recent ones (those at least as new as the latest stable version).
@@ -98,15 +142,37 @@ def listing_build(pkg: SerialPackage, latest_toolchain: str) -> SerialBuild | No
     next((b for b in builds if b['built']), None) or
     next((b for b in builds if b['toolchain'] == latest_toolchain), None))
 
-def summarize_package(pkg: SerialPackage, build: SerialBuild | None):
+def summarize_package(pkg: SerialPackage, build: SerialBuild | None) -> PackageSummary:
   """Returns the package's listing entry: its metadata, latest version, and the given build."""
-  summary: dict[str, Any] = dict(package_metadata(pkg))
-  del summary['sources']
   vers = pkg['versions']
-  summary['version'] = vers[0]['version'] if len(vers) > 0 else None
-  summary['repoUrl'] = next((src['repoUrl'] for src in pkg['sources'] if src.get('repoUrl')), None)
-  summary['build'] = build
-  return summary
+  return {
+    'name': pkg['name'],
+    'owner': pkg['owner'],
+    'fullName': pkg['fullName'],
+    'description': pkg['description'],
+    'keywords': pkg['keywords'],
+    'homepage': pkg['homepage'],
+    'license': pkg['license'],
+    'createdAt': pkg['createdAt'],
+    'updatedAt': pkg['updatedAt'],
+    'stars': pkg['stars'],
+    'version': vers[0]['version'] if len(vers) > 0 else None,
+    'repoUrl': next((url for src in pkg['sources'] if (url := src.get('repoUrl'))), None),
+    'build': build,
+  }
+
+def summarize_dep(pkg: SerialPackage) -> DepSummary:
+  """
+  Returns what a package page shows of a dependency or dependent, with no tags as yet.
+
+  To show more, add it here, to `DepSummary`, and to `DepSummary` in `site/utils/manifest.ts`.
+  """
+  return {
+    'name': pkg['name'], 
+    'owner': pkg['owner'], 
+    'description': pkg['description'], 
+    'tags': {}
+  }
 
 def displayed_builds(pkg: SerialPackage) -> list[SerialBuild]:
   """Returns the builds a package page displays: the first per toolchain and that of each version."""
@@ -131,35 +197,37 @@ def package_chunk_relpath(pkg: SerialPackage) -> str:
   """Returns the case-insensitive path of the package's site chunk (without extension)."""
   return os.path.join('packages', quote(pkg['owner'].lower(), safe=URI_COMPONENT_SAFE), quote(pkg['name'].lower(), safe=URI_COMPONENT_SAFE))
 
-def site_chunks(manifest: dict[str, Any]) -> dict[str, Any]:
+def site_chunks(manifest: Manifest) -> dict[str, SiteChunk]:
   """
   Returns the chunks the site renders from, keyed by path without the `.json` extension.
 
   The site declares the shapes of these chunks in `site/utils/manifest.ts`.
   """
   toolchains = toolchain_info(manifest['toolchains'])
-  pkgs: list[SerialPackage] = manifest['packages']
+  pkgs = manifest['packages']
   latest = toolchains['latest']['name']
   # The search index: one summary per package
   search = [summarize_package(pkg, listing_build(pkg, latest)) for pkg in pkgs]
   # The home page lists: the top packages by some key, each shown with a build if it has any
-  def highlight(key: Callable[[SerialPackage], Any]):
+  def highlight(key: Callable[[SerialPackage], Any]) -> list[PackageSummary]:
     top = sorted(pkgs, key=key, reverse=True)[:10]
     def build(pkg: SerialPackage):
       return listing_build(pkg, latest) or (pkg['builds'][0] if len(pkg['builds']) > 0 else None)
     return [summarize_package(pkg, build(pkg)) for pkg in top]
-  # Chunks under `shared` are also published for the browser to fetch
-  chunks: dict[str, Any] = {
+  # Dates are compared as strings, as in the package list these lists link to
+  home: HomeData = {
+    'popular': highlight(lambda pkg: pkg['stars']),
+    'created': highlight(lambda pkg: pkg['createdAt']),
+    'updated': highlight(lambda pkg: pkg['updatedAt']),
+  }
+  # Chunks under `shared` each serve many pages
+  chunks: dict[str, SiteChunk] = {
     'shared/toolchains': toolchains,
     'shared/search': search,
-    'shared/home': {
-      'popular': highlight(lambda pkg: pkg['stars']),
-      'created': highlight(lambda pkg: of_utc_iso(pkg['createdAt'])),
-      'updated': highlight(lambda pkg: of_utc_iso(pkg['updatedAt'])),
-    },
+    'shared/home': home,
   }
   # Lookups used to describe the packages a package page refers to
-  by_name = dict((pkg['fullName'], (pkg, summary)) for pkg, summary in zip(pkgs, search))
+  by_name = dict((pkg['fullName'], pkg) for pkg in pkgs)
   tag_maps = dict[str, dict[str, str]]()
   def tag_of(pkg: SerialPackage, rev: str) -> str | None:
     tags = tag_maps.get(pkg['fullName'], None)
@@ -171,16 +239,16 @@ def site_chunks(manifest: dict[str, Any]) -> dict[str, Any]:
       tag_maps[pkg['fullName']] = tags
     return tags.get(rev, None)
   # One chunk per package: its data plus a summary of each dependency and dependent
+  pkg_chunks = dict[str, PackageData]()
   for pkg in pkgs:
-    related = dict[str, Any]()
+    related = dict[str, DepSummary]()
     # Records a related package and, for a dependency, the tag of the revision depended on
     def relate(full_name: str | None, rev: str | None):
-      entry = by_name.get(full_name, None) if full_name else None
-      if entry is None: return
-      rel_pkg, summary = entry
-      rel = related.setdefault(rel_pkg['fullName'], {**summary, 'tags': {}})
+      rel_pkg = by_name.get(full_name, None) if full_name else None
+      if rel_pkg is None: return
+      rel = related.setdefault(rel_pkg['fullName'], summarize_dep(rel_pkg))
       tag = tag_of(rel_pkg, rev) if rev else None
-      if tag: rel['tags'][rev] = tag
+      if rev and tag: rel['tags'][rev] = tag
     for ver in pkg['versions']:
       for dep in ver['dependencies'] or []:
         relate(dep.get('fullName', None), dep['rev'])
@@ -188,10 +256,10 @@ def site_chunks(manifest: dict[str, Any]) -> dict[str, Any]:
       relate(dep['fullName'], None)
     # Package pages are looked up case-insensitively, so chunk paths must not collide
     path = package_chunk_relpath(pkg)
-    if path in chunks:
-      raise RuntimeError(f"packages '{chunks[path]['fullName']}' and '{pkg['fullName']}' differ only by case")
-    chunks[path] = {**pkg, 'builds': displayed_builds(pkg), 'related': related}
-  return chunks
+    if path in pkg_chunks:
+      raise RuntimeError(f"packages '{pkg_chunks[path]['fullName']}' and '{pkg['fullName']}' differ only by case")
+    pkg_chunks[path] = {**pkg, 'builds': displayed_builds(pkg), 'related': related}
+  return {**chunks, **pkg_chunks}
 
 def write_json(path: str, data: Any, indent: int | None = None):
   """Writes `data` to `path` as JSON, creating parent directories. Output is compact unless `indent` is set."""
@@ -199,19 +267,25 @@ def write_json(path: str, data: Any, indent: int | None = None):
   with open(path, 'w') as f:
     json.dump(data, f, indent=indent, separators=None if indent else (',', ':'))
 
-def write_bundle(bundle_dir: str, manifest: dict[str, Any]):
+def write_bundle(bundle_dir: str, manifest: Manifest):
   """
   Writes the manifest as a directory with two parts.
 
   * `index`: files published alongside the index for downstream consumers
-  * `site`: the chunks the site is built from
+  * `site`: the chunks the site is built from and serves to the browser
   """
   if os.path.exists(bundle_dir):
     shutil.rmtree(bundle_dir)
   index_dir = os.path.join(bundle_dir, 'index')
   write_json(os.path.join(index_dir, 'manifest.json'), manifest, indent=2)
-  write_json(os.path.join(index_dir, 'toolchains.json'), manifest['toolchains'], indent=2)
-  write_json(os.path.join(index_dir, 'aliases.json'), manifest['packageAliases'], indent=2)
+  write_json(os.path.join(index_dir, f'toolchains.json'), {
+    'schemaVersion': INDEX_SCHEMA_VERSION_STR, 
+    'data': manifest['toolchains'],
+  }, indent=2)
+  write_json(os.path.join(index_dir, f'aliases.json'), {
+    'schemaVersion': INDEX_SCHEMA_VERSION_STR, 
+    'data': manifest['packageAliases'],
+  }, indent=2)
   for path, chunk in site_chunks(manifest).items():
     write_json(os.path.join(bundle_dir, 'site', f'{path}.json'), chunk)
 
@@ -228,6 +302,8 @@ if __name__ == "__main__":
   parser.add_argument('-v', '--verbose', dest="verbosity", action='store_const', const=2,
     help='print verbose logging information')
   args = parser.parse_args()
+  if args.output_dir == '':
+    parser.error("the output directory must not be empty")
 
   configure_logging(args.verbosity)
   data = bundle_index(args.index)
