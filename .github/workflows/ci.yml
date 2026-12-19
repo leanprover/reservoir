@@ -63,7 +63,7 @@ on:
         description: "Use Pump"
         type: boolean
         required: false
-        default: true
+        default: false
 
 # GITHUB_TOKEN permissions needed for deployment (copied from website.yml)
 permissions:
@@ -124,7 +124,7 @@ jobs:
               fi
             fi
           else
-            echo pump=${{ github.event_name != 'workflow_dispatch' || inputs.use-pump }} >> "$GITHUB_OUTPUT"
+            echo pump=${{ github.event_name == 'workflow_dispatch' && inputs.use-pump }} >> "$GITHUB_OUTPUT"
             if ${{ github.event_name == 'push' && github.ref_name == 'master' && contains(github.event.head_commit.message, 'UPDATE-INDEX') }}; then
               echo analyze-registrations=false >> "$GITHUB_OUTPUT"
               echo search-packages=false >> "$GITHUB_OUTPUT"

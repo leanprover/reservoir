@@ -625,6 +625,7 @@ def mk_package_result(
   else:
     return None
   result: PackageResult = {
+    'analyzedAt': utc_iso_of_iso(output['started']),
     'name': None,
     'doIndex': True,
     'homepage': None,

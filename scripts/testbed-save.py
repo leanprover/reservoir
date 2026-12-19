@@ -21,7 +21,19 @@ def delete_registrations(api_url: str, keys: list[str]):
   except requests.RequestException as e:
     logging.error(f"Failed to delete registrations: {e}")
 
-def add_result_data(pkg: Package, result: PackageResult):
+def is_outdated(pkg: Package, result: PackageResult) -> bool:
+  """
+  Whether the index recorded an update of the package made after the result analyzed it.
+  Must be checked before the package's `updatedAt` is changed.
+  """
+  return pkg['updatedAt'] > result['analyzedAt']
+
+def add_result_data(pkg: Package, result: PackageResult, outdated: bool = False):
+  if outdated:
+    # The index has newer data, so only the builds of the result are still of use
+    logging.warning(f"[{pkg['fullName']}] Package has ben updated by a newer run. Only the build will be saved.")
+    add_builds(pkg, [mk_build(ver, build) for ver in walk_versions(result) for build in ver['builds']])
+    return
   pkg['name'] = name = ifnone(result['name'], pkg['name'])
   pkg['description'] = ifnone(result['description'], pkg['description'])
   pkg['homepage'] = ifnone(result['homepage'], pkg['homepage'])
@@ -72,7 +84,7 @@ if __name__ == "__main__":
       if not result['doIndex']:
         opt_outs.append(pkg)
         continue
-      add_result_data(pkg, result)
+      add_result_data(pkg, result, is_outdated(pkg, result))
       final_pkgs.append(pkg)
     else:
       logging.error(f"Testbed result without package or repository: {result['name']}")
@@ -100,8 +112,9 @@ if __name__ == "__main__":
     if repo is None:
       logging.error(f"{pkg['fullName']}: Repository ID '{id}' not found on GitHub")
       continue
+    outdated = is_outdated(pkg, result)
     add_repo_metadata(pkg, repo)
-    add_result_data(pkg, repo_results[id])
+    add_result_data(pkg, result, outdated)
     final_pkgs.append(pkg)
   for id, uses in repo_uses.items():
     if len(uses) < 1: # new repo

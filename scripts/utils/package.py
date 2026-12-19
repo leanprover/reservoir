@@ -62,6 +62,7 @@ class PackageVersion(PackageVersionMetadata):
   builds: list[BuildResult]
 
 class PackageResult(TypedDict):
+  analyzedAt: str
   doIndex: bool
   name: str | None
   homepage: str | None
