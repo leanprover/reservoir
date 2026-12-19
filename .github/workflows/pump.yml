@@ -206,7 +206,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
-      collected: ${{ steps.collect.outcome == 'success' }}
+      collected: ${{ steps.collect.conclusion == 'success' }}
+      # Whether some results were missing or could not be handled
+      incomplete: ${{ steps.collect.outcome == 'failure' }}
       index-repo: ${{ steps.config.outputs.index-repo }}
       reservoir-url: ${{ steps.config.outputs.reservoir-url }}
       callback-url: ${{ steps.config.outputs.callback-url }}
@@ -349,6 +351,7 @@ jobs:
       - id: collect
         name: Collect Results
         if: inputs.stage == 'collect'
+        continue-on-error: true # e.g., unfinished jobs
         run: |
           scripts/pump-collect.py \
             ${{ steps.config.outputs.update-index == 'true' && '--prod-cache' || '' }} \
@@ -362,7 +365,7 @@ jobs:
           S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
           S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       - name: Upload Results Artifact
-        if: steps.collect.outcome == 'success'
+        if: steps.collect.conclusion == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: results
@@ -445,7 +448,7 @@ jobs:
             url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           elif ${{ inputs.stage == 'collect' }}; then
             state=success
-            description="Testbed finished"
+            description="Testbed finished${{ needs.run.outputs.incomplete == 'true' && ' (with missing results)' || '' }}"
           else
             state=pending
             description="Waiting on Pump (${{ inputs.stage }})"

@@ -4,6 +4,7 @@
 # Author(s): Mac Malone, Claude Code
 import os
 import re
+import sys
 import json
 import logging
 import argparse
@@ -27,6 +28,8 @@ if __name__ == "__main__":
     help="file with the global analyses snapshot")
   parser.add_argument('-o', '--output', required=True,
     help='file to output the collected results')
+  parser.add_argument('--retries', type=int, default=GH_API_RETRIES,
+    help='max consecutive retries of failed GitHub API requests')
   parser.add_argument('--prod-cache', action='store_true',
     help='upload build archives to the main build cache')
   parser.add_argument('-q', '--quiet', dest="verbosity", action='store_const', const=0, default=1,
@@ -36,6 +39,7 @@ if __name__ == "__main__":
   args = parser.parse_args()
 
   configure_logging(args.verbosity)
+  configure_github_api(args.retries)
 
   with open(args.matrix, 'r') as f:
     entries = list(walk_entries(json.load(f)))
@@ -64,42 +68,41 @@ if __name__ == "__main__":
   if not S3_ENABLED:
     logging.warning("No cloud storage configured; will not retain build archives")
 
-  def cache_archive(name: str, output: BuildVersionOutput, build: BuildResult):
-    """Record the build's archive and upload it to cloud storage."""
+  def cache_archive(name: str, output: BuildVersionOutput, build: BuildResult) -> bool:
+    """
+    Record the build's archive and upload it to cloud storage.
+    Returns whether this did not fail.
+    """
     hash = output.get('pack_sha256', None)
     if hash is None:
-      return
+      return True
     build['archiveHash'] = hash
     if not S3_ENABLED:
-      return
+      return True
     with tempfile.TemporaryDirectory() as tmp:
       archive = os.path.join(tmp, f"{hash}.barrel")
       try:
         if not client.download_pack(hash, archive):
           # Pump only keeps archives for a while
           logging.warning(f"[{name}] Pump no longer has build archive {hash}")
-          return
+          return True
         elif filehash(archive) != hash:
           logging.error(f"[{name}] Build archive does not match its recorded hash")
         else:
           upload_build(archive, build['archiveSize'], hash, args.prod_cache)
-          return
+          return True
       except (requests.RequestException, RuntimeError) as e:
         logging.error(f"[{name}] Failed to cache build archive: {e}")
     build['archiveHash'] = None
+    return False
 
-  num_opt_outs = 0
-  num_build_results = 0
-  results: TestbedResults = list[TestbedResult]()
-  for entry in entries:
-    name = entry['jobName']
-    source = source_of_git_url(entry['gitUrl'])
-    if source is None:
-      continue
-    output = get_global_output(source)
-    if output is None:
-      logging.warning(f"[{name}] No global analysis found")
-      continue
+  def collect_package(name: str, entry: TestbedEntry, source: JobSource, output: AnalyzeGlobalOutput) -> int:
+    """
+    Collect the results of a package from the batch.
+    Returns the number of results which were missing or could not be handled.
+    """
+    global num_opt_outs, num_build_results
+    num_failures = 0
     version_tags = entry['versionTags']
     tag_pattern = None if version_tags == '' else re.compile(version_tags)
     toolchains = resolve_toolchains([entry['toolchains']])
@@ -110,7 +113,8 @@ if __name__ == "__main__":
     build_outputs = list[tuple[BuildVersionOutput, BuildResult]]()
     for input in plan_version_jobs(source, output, toolchains, tag_pattern, known):
       if not is_finished(input):
-        logging.warning(f"[{name}] No result for {input['type']} of {input['sha']}")
+        logging.error(f"[{name}] No result for {input['type']} of {input['sha']}")
+        num_failures += 1
         continue
       if input['type'] == 'analyze_version':
         job = client.get_job(input)
@@ -133,8 +137,8 @@ if __name__ == "__main__":
     commits = query_commits(source['owner'], source['repo'], dict.fromkeys([head] + new_shas))
     pkg_result = mk_package_result(output, versions, builds, commits, known)
     if pkg_result is None:
-      logging.error(f"[{name}] No analysis or commit data for the package head")
-      continue
+      logging.warning(f"[{name}] No analysis or commit data for the package head")
+      return num_failures
     result = cast(TestbedResult, pkg_result)
     result['repoId'] = entry['repoId']
     result['indexName'] = entry['indexName']
@@ -145,9 +149,36 @@ if __name__ == "__main__":
       num_opt_outs += 1
     elif entry['cacheBuilds']:
       for build_output, build in build_outputs:
-        cache_archive(name, build_output, build)
+        if not cache_archive(name, build_output, build):
+          num_failures += 1
+    return num_failures
 
-  logging.info(f"Package results: {len(results)} ({num_opt_outs} opt-outs)")
+  # Collect results
+  num_failures = 0
+  num_opt_outs = 0
+  num_build_results = 0
+  results: TestbedResults = list[TestbedResult]()
+  for entry in entries:
+    name = entry['jobName']
+    source = source_of_git_url(entry['gitUrl'])
+    if source is None:
+      logging.warning(f"[{name}] Pump cannot fetch {entry['gitUrl']}")
+      continue
+    output = get_global_output(source)
+    if output is None:
+      logging.warning(f"[{name}] No global analysis found")
+      continue
+    try:
+      num_failures += collect_package(name, entry, source, output)
+    except (requests.RequestException, RuntimeError) as e:
+      logging.error(f"[{name}] Failed to collect results: {e}")
+      num_failures += 1
+
+  logging.info(f"Package results: {len(results)} of {len(entries)} ({num_opt_outs} opt-outs)")
   logging.info(f"Build results: {num_build_results}")
   with open(args.output, 'w') as f:
     f.write(json.dumps(results, indent=2))
+
+  if num_failures > 0:
+    logging.error(f"Failed to collect {num_failures} results")
+    sys.exit(1)

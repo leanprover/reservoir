@@ -396,9 +396,11 @@ def query_commits(owner: str, repo: str, shas: Iterable[str]) -> dict[str, Commi
     objects = '\n'.join(f'c{i}: object(oid: "{sha}") {{ {COMMIT_FIELDS} }}' for i, sha in enumerate(page))
     query = f'query($owner: String!, $repo: String!) {{ repository(owner: $owner, name: $repo) {{ {objects} }} }}'
     data = query_github_graphql(query, {'owner': owner, 'repo': repo}).get('data', None)
-    repo_data = None if data is None else data.get('repository', None)
+    if data is None:
+      raise GitHubError(f"{owner}/{repo}: failed to query commits")
+    repo_data = data.get('repository', None)
     if repo_data is None:
-      logging.error(f"{owner}/{repo}: failed to query commits from GitHub")
+      logging.error(f"{owner}/{repo}: repository not found on GitHub")
       continue
     for i, sha in enumerate(page):
       commit = repo_data.get(f'c{i}', None)
