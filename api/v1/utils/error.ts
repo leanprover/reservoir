@@ -1,6 +1,6 @@
 import { ZodError } from 'zod'
-import { defineEventHandler } from "h3"
-import type { EventHandler, EventHandlerRequest, EventHandlerResponse, HTTPMethod } from "h3"
+import { defineEventHandler, getHeader } from "h3"
+import type { EventHandler, EventHandlerRequest, EventHandlerResponse, H3Event, HTTPMethod } from "h3"
 
 export interface ResponseErrorOptions extends ErrorOptions {
   headers?: HeadersInit
@@ -54,6 +54,22 @@ export class MethodNotAllowed extends ResponseError {
       this.headers.append('Allow', allow.join(','))
     }
   }
+}
+
+/** Returns the token of a request's `Authorization: Bearer` header (if any). */
+export function getBearerToken(event: H3Event): string | undefined {
+  const authHeader = getHeader(event, 'authorization')
+  return authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined
+}
+
+/** Throws unless the request carries Reservoir's authentication token. */
+export function checkToken(event: H3Event) {
+  if (event.context.reservoir.local) return
+  const token = getBearerToken(event)
+  if (token !== undefined && token === process.env.AUTH_TOKEN) {
+    return
+  }
+  throw new Unauthorized("Operation not permitted")
 }
 
 export function validateMethod(method: string, allow: HTTPMethod[]) {
