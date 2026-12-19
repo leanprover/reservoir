@@ -420,6 +420,14 @@ def query_commits(owner: str, repo: str, shas: Iterable[str]) -> dict[str, Commi
 
 VERSION_TAG_PATTERN = re.compile(r'v(\d+).*')
 
+def declared_toolchain(info: ToolchainInfo | None) -> str | None:
+  """Return the (normalized) toolchain a package declares (if any)."""
+  toolchain = None if info is None else info['declared']
+  # A `lean-toolchain` file may be empty
+  if toolchain is None or toolchain.strip() == '':
+    return None
+  return normalize_toolchain(toolchain.strip())
+
 def global_version_tags(output: AnalyzeGlobalOutput) -> dict[str, str]:
   """Return the version tags (and their revisions) from an `analyze_global` output."""
   git = output['git']
@@ -451,9 +459,7 @@ def plan_version_jobs(
   Revisions in `known_shas` are not analyzed again.
   """
   head = output['git']['default_branch_sha']
-  head_toolchain = output['toolchain']['declared']
-  if head_toolchain is not None:
-    head_toolchain = normalize_toolchain(head_toolchain)
+  head_toolchain = declared_toolchain(output['toolchain'])
   jobs: list[VersionJobInput] = [analyze_version_input(source, head)]
   if not global_do_index(output):
     return jobs
@@ -528,9 +534,9 @@ def mk_build_result(job: BuildVersionResult, url: str | None = None) -> BuildRes
   toolchain = job['input'].get('override_toolchain', None)
   if toolchain is None and updated_toolchain is not None:
     # `lake update` may change the toolchain
-    toolchain = updated_toolchain['declared']
+    toolchain = declared_toolchain(updated_toolchain)
   if toolchain is None:
-    toolchain = output['toolchain']['declared']
+    toolchain = declared_toolchain(output['toolchain'])
   if toolchain is None:
     return None
   log = job['log']
@@ -563,14 +569,14 @@ def mk_version(
     ) -> PackageVersion:
   """Convert an `analyze_version` output into a Reservoir package version."""
   lake = output['lake']
-  toolchain = output['toolchain']['declared']
+  toolchain = declared_toolchain(output['toolchain'])
   manifest = Manifest(output['manifest'])
   ver: PackageVersion = {
     'date': commit['date'],
     'revision': sha,
     'tag': tag,
     'version': '0.0.0',
-    'toolchain': None if toolchain is None else normalize_toolchain(toolchain),
+    'toolchain': toolchain,
     'dependencies': manifest.dependencies,
     'platformIndependent': None,
     'license': None,

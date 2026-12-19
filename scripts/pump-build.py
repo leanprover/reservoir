@@ -92,6 +92,7 @@ if __name__ == "__main__":
   # The global analyses by job ID. Pump replaces them on each run,
   # so later stages must use this snapshot to plan the same jobs.
   global_outputs = GlobalSnapshot()
+  num_failures = 0
   for entry in entries:
     source = source_of_git_url(entry['gitUrl'])
     if source is None:
@@ -110,15 +111,23 @@ if __name__ == "__main__":
     toolchains = resolve_toolchains([entry['toolchains']])
     index_name = entry['indexName']
     known = set[str]() if index_name is None else known_shas.get(index_name, set())
-    for input in plan_version_jobs(source, output, toolchains, tag_pattern, known):
-      if input['type'] == 'build_version':
-        add_build(input)
-      else:
-        add_query(input)
+    # A problem with one package should not prevent the others from running
+    try:
+      for input in plan_version_jobs(source, output, toolchains, tag_pattern, known):
+        if input['type'] == 'build_version':
+          add_build(input)
+        else:
+          add_query(input)
+    except Exception:
+      logging.exception(f"[{entry['jobName']}] Failed to plan jobs")
+      num_failures += 1
 
   if args.globals is not None:
     with open(args.globals, 'w') as f:
       f.write(json.dumps(global_outputs))
+
+  if num_failures > 0:
+    logging.error(f"Failed to plan the jobs of {num_failures} packages")
 
   jobs = list(queries.values())
   num_builds = sum(1 for job in jobs if job['input']['type'] == 'build_version')

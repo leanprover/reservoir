@@ -6,6 +6,7 @@ import { randomBytes } from 'crypto'
 import { readBody } from 'h3'
 import { getStore } from "@netlify/blobs"
 import { mkJsonResponse, validateMethod, defineEventErrorHandler, InternalServerError, Unauthorized, checkToken, getBearerToken } from '../utils/error'
+import { GitRev } from '../utils/zod'
 
 /** The workflow which continues a testbed run once its Pump batch has stopped. */
 const PUMP_WORKFLOW = 'pump.yml'
@@ -17,6 +18,7 @@ const CALLBACK_MAX_AGE = 7 * 24 * 60 * 60 * 1000
 const PumpCallback = z.object({
   run: z.string().regex(/^\d+$/),
   ref: z.string().min(1),
+  rev: GitRev,
   stage: z.enum(['versions', 'collect']),
 })
 
@@ -82,7 +84,7 @@ export const pumpCallbackHandler = defineEventErrorHandler(async event => {
     return mkJsonResponse(true)
   }
   const {id} = CallbackBody.parse(await readBody(event))
-  const {run, ref, stage} = record
+  const {run, ref, rev, stage} = record
   await callbacks.setJSON(nonce, {...record, usedAt: Date.now()})
   const repo = process.env.ACTIONS_REPO || 'leanprover/reservoir'
   const url = `https://api.github.com/repos/${repo}/actions/workflows/${PUMP_WORKFLOW}/dispatches`
@@ -96,7 +98,7 @@ export const pumpCallbackHandler = defineEventErrorHandler(async event => {
       "User-Agent": "Reservoir",
       "X-GitHub-Api-Version": "2022-11-28",
     },
-    body: JSON.stringify({ref, inputs: {stage, batch: id, 'origin-run': run}}),
+    body: JSON.stringify({ref, inputs: {stage, batch: id, 'origin-run': run, rev}}),
   })
   if (!res.ok) {
     // Let Pump try again

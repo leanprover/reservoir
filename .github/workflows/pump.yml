@@ -33,6 +33,10 @@ on:
         description: "ID of the workflow run which started the testbed run"
         type: string
         required: false
+      rev:
+        description: "Commit of the testbed run"
+        type: string
+        required: false
       index-repo:
         description: "Registry index repository"
         type: string
@@ -94,6 +98,11 @@ on:
         type: boolean
         required: false
         default: false
+      report-status:
+        description: "Report the testbed run as a commit status"
+        type: boolean
+        required: false
+        default: false
       dev:
         description: "Optimize for development (uses dev-exclusions)"
         type: boolean
@@ -114,6 +123,10 @@ on:
         required: false
       origin-run:
         description: "ID of the workflow run which started the testbed run"
+        type: string
+        required: false
+      rev:
+        description: "Commit of the testbed run"
         type: string
         required: false
       index-repo:
@@ -180,6 +193,11 @@ on:
         type: boolean
         required: false
         default: false
+      report-status:
+        description: "Report the testbed run as a commit status"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -205,7 +223,7 @@ jobs:
     name: Run (${{ inputs.stage }})
     runs-on: ubuntu-latest
     outputs:
-      sha: ${{ steps.commit.outputs.sha }}
+      rev: ${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}
       collected: ${{ steps.collect.conclusion == 'success' }}
       # Whether some results were missing or could not be handled
       incomplete: ${{ steps.collect.outcome == 'failure' }}
@@ -216,24 +234,16 @@ jobs:
       consume-registrations: ${{ steps.config.outputs.consume-registrations }}
       deploy-website: ${{ steps.config.outputs.deploy-website }}
       production-deploy: ${{ steps.config.outputs.production-deploy }}
+      report-status: ${{ steps.config.outputs.report-status }}
       # The batch whose results the testbed run is waiting on or has collected
       batch: ${{ steps.analyze.outputs.batch || steps.build.outputs.batch || inputs.batch }}
     steps:
-      # A workflow cannot be dispatched for a commit, only for a branch
-      - id: commit
-        name: Resolve Commit
-        run: |
-          if ${{ inputs.stage == 'start' }}; then
-            echo "sha=${{ github.event.pull_request.head.sha || github.sha }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "sha=$(gh api repos/${{ github.repository }}/actions/runs/${{ inputs.origin-run }} -q .head_sha)" >> "$GITHUB_OUTPUT"
-          fi
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # A workflow can only be dispatched for a branch,
+      # so the later stages are passed the commit of the first one
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ steps.commit.outputs.sha }}
+          ref: ${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}
       # Start
       - name: Download Index Repository
         if: inputs.stage == 'start' && inputs.index-repo
@@ -270,7 +280,8 @@ jobs:
             "update-index": "${{ inputs.update-index == true }}",
             "consume-registrations": "${{ inputs.consume-registrations == true }}",
             "deploy-website": "${{ inputs.deploy-website == true }}",
-            "production-deploy": "${{ inputs.production-deploy == true }}"
+            "production-deploy": "${{ inputs.production-deploy == true }}",
+            "report-status": "${{ inputs.report-status == true }}"
           }' > state/config.json
       - name: Upload State
         if: inputs.stage == 'start'
@@ -301,6 +312,7 @@ jobs:
             -d '{
               "run": "${{ inputs.origin-run || github.run_id }}",
               "ref": "${{ github.head_ref || github.ref_name }}",
+              "rev": "${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}",
               "stage": "${{ inputs.stage == 'start' && 'versions' || 'collect' }}"
             }' | jq -er .nonce)
           echo "::add-mask::$nonce"
@@ -383,7 +395,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.run.outputs.sha }}
+          ref: ${{ needs.run.outputs.rev }}
       - name: Checkout External Index
         if: needs.run.outputs.index-repo
         uses: actions/checkout@v6
@@ -431,10 +443,10 @@ jobs:
       index-repo: ${{ needs.run.outputs.index-repo }}
       index-artifact: ${{ needs.run.outputs.update-index != 'true' }}
       production-deploy: ${{ needs.run.outputs.production-deploy == 'true' }}
-      sha: ${{ needs.run.outputs.sha }}
+      rev: ${{ needs.run.outputs.rev }}
   status:
     needs: [receiver, run, save, website]
-    if: always()
+    if: always() && (inputs.report-status || needs.run.outputs.report-status == 'true')
     name: Report Status
     runs-on: ubuntu-latest
     steps:
@@ -453,7 +465,7 @@ jobs:
             state=pending
             description="Waiting on Pump (${{ inputs.stage }})"
           fi
-          gh api repos/${{ github.repository }}/statuses/${{ needs.run.outputs.sha || github.event.pull_request.head.sha || github.sha }} \
+          gh api repos/${{ github.repository }}/statuses/${{ inputs.rev || github.event.pull_request.head.sha || github.sha }} \
             -f context=Pump -f state="$state" -f description="$description" -f target_url="$url"
         env:
           GH_TOKEN: ${{ github.token }}

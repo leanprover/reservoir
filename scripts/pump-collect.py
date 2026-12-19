@@ -168,10 +168,11 @@ if __name__ == "__main__":
     if output is None:
       logging.warning(f"[{name}] No global analysis found")
       continue
+    # A problem with one package should not prevent the others from being collected
     try:
       num_failures += collect_package(name, entry, source, output)
-    except (requests.RequestException, RuntimeError) as e:
-      logging.error(f"[{name}] Failed to collect results: {e}")
+    except Exception:
+      logging.exception(f"[{name}] Failed to collect results")
       num_failures += 1
 
   logging.info(f"Package results: {len(results)} of {len(entries)} ({num_opt_outs} opt-outs)")

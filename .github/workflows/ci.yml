@@ -200,6 +200,7 @@ jobs:
       update-index: ${{ needs.config.outputs.update-index == 'true' }}
       deploy-website: true
       production-deploy: ${{ needs.config.outputs.production-deploy == 'true' }}
+      report-status: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
       dev: ${{ github.event_name != 'workflow_dispatch' }}
   website:
     needs: [config, testbed]
