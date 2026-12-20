@@ -4,17 +4,494 @@
 
 name: Pump
 
-# A placeholder for the workflow which runs the testbed on Pump.
-# GitHub only dispatches a workflow which exists on the default branch,
-# so this enables the workflow of a branch to be dispatched before it is merged.
+# A testbed run on Pump has three stages:
+#
+# * `start`: create the testbed matrix and submit the global analyses
+# * `versions`: submit the version analyses and builds
+# * `collect`: collect the results and save them to the index
+#
+# Each stage is its own workflow run. The first two end once their batch is
+# submitted, and Pump's callback then dispatches this workflow on the same
+# branch to run the next one. Every stage checks out the commit of the first
+# one, and the `Pump` status of that commit tracks the testbed run (if
+# `report-status` is set).
+#
+# A workflow can only be dispatched for a branch, so a later stage runs the
+# workflows as they are on the branch by then (with the scripts of the first
+# commit). A testbed run thus cannot continue if its branch is deleted, and may
+# fail if the workflows are changed on the branch in the meantime. It also does
+# not deploy to production once the branch has moved on, so the index it saved
+# is published by the next deploy.
 
 on:
+  # Enable running this workflow from the other workflows
+  workflow_call:
+    inputs:
+      stage:
+        description: "Stage of the testbed run to perform"
+        type: string
+        required: false
+        default: start
+      batch:
+        description: "Pump batch of the previous stage"
+        type: string
+        required: false
+      origin-run:
+        description: "ID of the workflow run which started the testbed run"
+        type: string
+        required: false
+      rev:
+        description: "Commit of the testbed run"
+        type: string
+        required: false
+      index-repo:
+        description: "Registry index repository"
+        type: string
+        required: false
+      reservoir-url:
+        description: "Reservoir URL (for registrations)"
+        type: string
+        required: false
+      callback-url:
+        description: "URL of the Reservoir deployment to receive Pump's callbacks"
+        type: string
+        required: false
+      analyze-registrations:
+        description: "Analyze package registrations"
+        type: boolean
+        required: false
+        default: false
+      consume-registrations:
+        description: "Consume package registrations"
+        type: boolean
+        required: false
+        default: false
+      search-packages:
+        description: "Search GitHub for new packages"
+        type: boolean
+        required: false
+        default: false
+      package-pattern:
+        description: "Regex search for indexed packages to analyze"
+        type: string
+        required: false
+      version-pattern:
+        description: "Regex search for version tags to build"
+        type: string
+        required: false
+      toolchain:
+        description: "Lean toolchain(s) to test against"
+        type: string
+        required: false
+      max-size:
+        description: "Max number of packages to test"
+        type: number
+        required: false
+      cache-builds:
+        description: "Upload builds to cloud cache"
+        type: boolean
+        required: false
+      update-index:
+        description: "Save to index"
+        type: boolean
+        required: false
+      deploy-website:
+        description: "Deploy the website once the results are saved"
+        type: boolean
+        required: false
+        default: false
+      production-deploy:
+        description: "Deploy website to production"
+        type: boolean
+        required: false
+        default: false
+      report-status:
+        description: "Report the testbed run as a commit status"
+        type: boolean
+        required: false
+        default: false
+      dev:
+        description: "Optimize for development (uses dev-exclusions)"
+        type: boolean
+        required: false
+        default: false
+  # Enable running this workflow manually from the Actions tab.
+  # The Pump callback also dispatches the later stages this way.
   workflow_dispatch:
+    inputs:
+      stage:
+        description: "Stage of the testbed run to perform"
+        type: choice
+        options: [start, versions, collect]
+        default: start
+      batch:
+        description: "Pump batch of the previous stage"
+        type: string
+        required: false
+      origin-run:
+        description: "ID of the workflow run which started the testbed run"
+        type: string
+        required: false
+      rev:
+        description: "Commit of the testbed run"
+        type: string
+        required: false
+      index-repo:
+        description: "Registry index repository"
+        type: string
+        required: true
+        default: leanprover/reservoir-index
+      reservoir-url:
+        description: "Reservoir URL (for registrations)"
+        type: string
+        required: false
+      callback-url:
+        description: "URL of the Reservoir deployment to receive Pump's callbacks"
+        type: string
+        required: false
+      analyze-registrations:
+        description: "Analyze package registrations"
+        type: boolean
+        required: false
+        default: false
+      consume-registrations:
+        description: "Consume package registrations"
+        type: boolean
+        required: false
+        default: false
+      search-packages:
+        description: "Search GitHub for new packages"
+        type: boolean
+        required: false
+        default: false
+      package-pattern:
+        description: "Regex search for indexed packages"
+        type: string
+        required: false
+      version-pattern:
+        description: "Regex search for version tags to build"
+        type: string
+        required: false
+      toolchain:
+        description: "Lean toolchain(s) on which to build"
+        type: string
+        required: false
+        default: package
+      max-size:
+        description: "Max number of testbed entries"
+        type: number
+        required: false
+      cache-builds:
+        description: "Upload builds to cloud cache"
+        type: boolean
+        required: false
+      update-index:
+        description: "Save to index"
+        type: boolean
+        required: false
+        default: false
+      deploy-website:
+        description: "Deploy the website once the results are saved"
+        type: boolean
+        required: false
+        default: false
+      production-deploy:
+        description: "Deploy website to production"
+        type: boolean
+        required: false
+        default: false
+      report-status:
+        description: "Report the testbed run as a commit status"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  # Needed by website.yml and to report the `Pump` status
+  statuses: write
+  # Needed to download the state of the run which started the testbed run
+  actions: read
 
 jobs:
-  placeholder:
-    name: Placeholder
+  # The callbacks of a pull request go to its own deployment of the website,
+  # so the testbed first deploys its API functions (without the site).
+  receiver:
+    if: github.event_name == 'pull_request' && inputs.stage == 'start'
+    name: Callback Receiver
+    uses: ./.github/workflows/website.yml
+    secrets: inherit
+    with:
+      functions-only: true
+      # GitHub defaults to a virtual merge commit with the base branch.
+      # The head of the pull request is used instead,
+      # so the deployments of the testbed run share a URL.
+      rev: ${{ github.event.pull_request.head.sha }}
+  run:
+    needs: [receiver]
+    # Run even if `receiver` is skipped
+    if: (!failure() && !cancelled())
+    name: Run (${{ inputs.stage }})
+    # Shows the batch on the job in the overview of the workflow run
+    environment:
+      name: pump
+      url: ${{ vars.PUMP_URL || 'https://pump.lean-lang.org' }}/batch/${{ steps.analyze.outputs.batch || steps.build.outputs.batch || inputs.batch }}
+    runs-on: ubuntu-latest
+    outputs:
+      rev: ${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}
+      collected: ${{ steps.collect.conclusion == 'success' }}
+      # Whether some results were missing or could not be handled
+      incomplete: ${{ steps.collect.outcome == 'failure' }}
+      index-repo: ${{ steps.config.outputs.index-repo }}
+      reservoir-url: ${{ steps.config.outputs.reservoir-url }}
+      callback-url: ${{ steps.config.outputs.callback-url }}
+      update-index: ${{ steps.config.outputs.update-index }}
+      consume-registrations: ${{ steps.config.outputs.consume-registrations }}
+      deploy-website: ${{ steps.config.outputs.deploy-website }}
+      production-deploy: ${{ steps.config.outputs.production-deploy }}
+      # The batch whose results the testbed run is waiting on or has collected
+      batch: ${{ steps.analyze.outputs.batch || steps.build.outputs.batch || inputs.batch }}
+    steps:
+      # The later stages are passed the commit of the first one
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}
+      # Start
+      - name: Download Index Repository
+        if: inputs.stage == 'start' && inputs.index-repo
+        run: |
+          mkdir index
+          gh api repos/${{ inputs.index-repo }}/tarball \
+            | tar -xvz -C index --strip-component=1
+        env:
+          GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN  }}
+      - name: Create Matrix
+        if: inputs.stage == 'start'
+        run: |
+          mkdir state
+          scripts/testbed-create.py -o state/matrix.json  \
+            ${{ inputs.index-repo && '-i index' || '' }} \
+            -P '${{ inputs.package-pattern }}' \
+            -V '${{ inputs.version-pattern }}' \
+            -T '${{ inputs.toolchain || 'package' }}'  \
+            -n ${{ toJson(inputs.max-size) == 'null' && -1 || inputs.max-size }} \
+            -Q ${{ inputs.search-packages && (inputs.dev && 100 || -1) || 0 }} \
+            -X ${{ inputs.dev && 'scripts/package-dev-exclusions.txt' || 'scripts/package-exclusions.txt' }} \
+            ${{ inputs.cache-builds && '--cache' || '--no-cache' }} \
+            ${{ inputs.analyze-registrations && (inputs.reservoir-url && format('-R {0}', inputs.reservoir-url) || '-R') || '' }}
+        env:
+          GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
+      # The later stages are separate workflow runs without these inputs
+      - name: Create Configuration
+        if: inputs.stage == 'start'
+        run: |
+          jq -n '{
+            "index-repo": "${{ inputs.index-repo }}",
+            "reservoir-url": "${{ inputs.reservoir-url }}",
+            "callback-url": "${{ inputs.callback-url || needs.receiver.outputs.deploy-url || inputs.reservoir-url || 'https://reservoir.lean-lang.org' }}",
+            "update-index": "${{ inputs.update-index == true }}",
+            "consume-registrations": "${{ inputs.consume-registrations == true }}",
+            "deploy-website": "${{ inputs.deploy-website == true }}",
+            "production-deploy": "${{ inputs.production-deploy == true }}"
+          }' > state/config.json
+      - name: Upload State
+        if: inputs.stage == 'start'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pump-state
+          path: state
+          if-no-files-found: error
+      # Later stages
+      - name: Download State
+        if: inputs.stage != 'start'
+        run: gh run download ${{ inputs.origin-run }} -R ${{ github.repository }} -n pump-state -D state
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: config
+        name: Load Configuration
+        run: jq -r 'to_entries[] | "\(.key)=\(.value)"' state/config.json >> "$GITHUB_OUTPUT"
+      # The nonce Reservoir returns authenticates the callback of the batch.
+      # The callback dispatches the next stage on this branch.
+      - id: callback
+        name: Register Callback
+        if: inputs.stage != 'collect'
+        run: |
+          set -eo pipefail
+          nonce=$(curl -sSf -X POST ${{ steps.config.outputs.callback-url }}/api/v1/pump/runs \
+            -H "Authorization: Bearer $RESERVOIR_AUTH_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "run": "${{ inputs.origin-run || github.run_id }}",
+              "ref": "${{ github.head_ref || github.ref_name }}",
+              "rev": "${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}",
+              "stage": "${{ inputs.stage == 'start' && 'versions' || 'collect' }}",
+              "reportStatus": ${{ inputs.report-status == true }}
+            }' | jq -er .nonce)
+          echo "::add-mask::$nonce"
+          echo "nonce=$nonce" >> "$GITHUB_OUTPUT"
+        env:
+          RESERVOIR_AUTH_TOKEN: ${{ secrets.RESERVOIR_AUTH_TOKEN }}
+      # Stages
+      - id: analyze
+        name: Submit Global Analyses
+        if: inputs.stage == 'start'
+        run: |
+          scripts/pump-analyze.py state/matrix.json \
+            -o batch.txt \
+            -c ${{ steps.config.outputs.callback-url }}/api/v1/pump/callback \
+            -t ${{ steps.callback.outputs.nonce }}
+          echo "batch=$(cat batch.txt)" >> "$GITHUB_OUTPUT"
+        env:
+          PUMP_URL: ${{ vars.PUMP_URL }}
+          PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
+      # The snapshot of the repositories which the rest of the testbed run uses
+      - name: Snapshot Global Analyses
+        if: inputs.stage == 'versions'
+        run: scripts/pump-snapshot.py state/matrix.json ${{ inputs.batch }} -o globals.json
+        env:
+          PUMP_URL: ${{ vars.PUMP_URL }}
+          PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
+      # Uploaded before the batch is submitted,
+      # as its callback starts the stage which downloads it
+      - name: Upload Global Analyses
+        if: inputs.stage == 'versions'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pump-globals-${{ inputs.origin-run }}
+          path: globals.json
+          if-no-files-found: error
+          overwrite: true
+      - id: build
+        name: Submit Version Analyses & Builds
+        if: inputs.stage == 'versions'
+        run: |
+          scripts/pump-build.py state/matrix.json globals.json \
+            -o batch.txt \
+            -c ${{ steps.config.outputs.callback-url }}/api/v1/pump/callback \
+            -t ${{ steps.callback.outputs.nonce }}
+          echo "batch=$(cat batch.txt)" >> "$GITHUB_OUTPUT"
+        env:
+          PUMP_URL: ${{ vars.PUMP_URL }}
+          PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
+      - name: Download Global Analyses
+        if: inputs.stage == 'collect'
+        run: |
+          name=pump-globals-${{ inputs.origin-run }}
+          run=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=$name" -q '.artifacts[0].workflow_run.id')
+          gh run download $run -R ${{ github.repository }} -n $name -D .
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: collect
+        name: Collect Results
+        if: inputs.stage == 'collect'
+        continue-on-error: true # e.g., unfinished jobs
+        run: |
+          scripts/pump-collect.py \
+            ${{ steps.config.outputs.update-index == 'true' && '--prod-cache' || '' }} \
+            state/matrix.json globals.json ${{ inputs.batch }} \
+            -o results.json
+        env:
+          GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
+          PUMP_URL: ${{ vars.PUMP_URL }}
+          PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      - name: Upload Results Artifact
+        if: steps.collect.conclusion == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: results.json
+          if-no-files-found: error
+  save:
+    needs: run
+    if: (!failure() && !cancelled()) && needs.run.outputs.collected == 'true'
+    name: Save Results
+    runs-on: ubuntu-latest
+    # Permit only 1 concurrent update of the same index repository.
+    concurrency:
+      group: ${{ needs.run.outputs.update-index == 'true' && format('update-index/{0}', needs.run.outputs.index-repo) || format('index/{0}', github.run_id) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.run.outputs.rev }}
+      - name: Checkout External Index
+        if: needs.run.outputs.index-repo
+        uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
+          repository: ${{ needs.run.outputs.index-repo }}
+          ref: master # avoid potentially expensive default branch check
+          path: index
+      - name: Download Results Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: results
+      - name: Write Results to Index
+        run: |
+          scripts/testbed-save.py -v results.json index \
+            ${{ needs.run.outputs.consume-registrations == 'true' && (needs.run.outputs.reservoir-url && format('-R {0}', needs.run.outputs.reservoir-url) || '-R') || '' }}
+        env:
+          GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
+          RESERVOIR_AUTH_TOKEN: ${{ secrets.RESERVOIR_AUTH_TOKEN }}
+      - name: Update External Index
+        if: needs.run.outputs.update-index == 'true'
+        uses: EndBug/add-and-commit@v10
+        with:
+          cwd: index
+          fetch: false
+          message: |
+            chore: update w/ Pump testbed results
+
+            ${{github.server_url}}/${{github.repository}}/actions/runs/${{github.run_id}}/attempts/${{github.run_attempt}}
+          default_author: github_actions
+      - name: Upload Index Artifact
+        if: needs.run.outputs.update-index != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: index
+          path: index
+          if-no-files-found: error
+  website:
+    needs: [run, save]
+    # A production deploy is skipped if the branch
+    # has moved on from the commit of the testbed run
+    if: >-
+      (!failure() && !cancelled()) && needs.save.result == 'success' && needs.run.outputs.deploy-website == 'true' &&
+      (needs.run.outputs.production-deploy != 'true' || needs.run.outputs.rev == github.sha)
+    name: Website
+    uses: ./.github/workflows/website.yml
+    secrets: inherit
+    with:
+      index-repo: ${{ needs.run.outputs.index-repo }}
+      index-artifact: ${{ needs.run.outputs.update-index != 'true' }}
+      production-deploy: ${{ needs.run.outputs.production-deploy == 'true' }}
+      rev: ${{ needs.run.outputs.rev }}
+  status:
+    needs: [receiver, run, save, website]
+    if: always() && inputs.report-status
+    name: Report Status
     runs-on: ubuntu-latest
     steps:
-      - name: Report
-        run: echo "::notice::The Pump workflow is not yet available on this branch."
+      - name: Set Commit Status
+        run: |
+          # The status links to the batch on Pump (or to this run if something failed)
+          url=${{ vars.PUMP_URL || 'https://pump.lean-lang.org' }}/batch/${{ needs.run.outputs.batch }}
+          if ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}; then
+            state=failure
+            description="Testbed failed"
+            url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          elif ${{ inputs.stage == 'collect' }}; then
+            state=success
+            description="Testbed finished${{ needs.run.outputs.incomplete == 'true' && ' (with missing results)' || '' }}"
+          else
+            state=pending
+            description="Waiting on Pump (${{ inputs.stage }})"
+          fi
+          gh api repos/${{ github.repository }}/statuses/${{ inputs.rev || github.event.pull_request.head.sha || github.sha }} \
+            -f context=Pump -f state="$state" -f description="$description" -f target_url="$url"
+        env:
+          GH_TOKEN: ${{ github.token }}

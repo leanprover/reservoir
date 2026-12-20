@@ -7,6 +7,7 @@ import { toNetlifyHandler } from "./utils/netlify"
 import { mkError } from './utils/error'
 import { initReservoirContext } from "./utils/reservoir"
 import { registrationRouter } from "./routes/registration"
+import { pumpCallbackHandler, pumpRunsHandler } from "./routes/pump"
 
 const app = createApp({
   onRequest: async event => {
@@ -23,6 +24,8 @@ v1.use("/packages", packageRouter.handler)
 v1.use("/packages/**", packageRouter.handler)
 v1.use("/registrations", registrationRouter.handler)
 v1.use("/registrations/**", registrationRouter.handler)
+v1.use("/pump/runs", pumpRunsHandler)
+v1.use("/pump/callback", pumpCallbackHandler)
 v1.use("/barrels/:barrel", barrelHandler)
 v1.use("/repositories/:owner/:repo/artifacts", artifactsHandler)
 v1.use("/repositories/:owner/:repo/artifacts/:artifact", artifactHandler)

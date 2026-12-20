@@ -21,14 +21,33 @@ def delete_registrations(api_url: str, keys: list[str]):
   except requests.RequestException as e:
     logging.error(f"Failed to delete registrations: {e}")
 
-def add_result_data(pkg: Package, result: PackageResult):
-  pkg['name'] = name = ifnone(result['name'], pkg['name'])
-  pkg['description'] = ifnone(result['description'], pkg['description'])
-  pkg['homepage'] = ifnone(result['homepage'], pkg['homepage'])
-  pkg['keywords'] = ifnone(result['keywords'], pkg['keywords'])
-  pkg['updatedAt'] = max(pkg['updatedAt'], result['headVersion']['date'])
+def is_outdated(pkg: Package, result: PackageResult) -> bool:
+  """
+  Whether the index recorded an update of the package made after the result analyzed it.
+  Must be checked before the package's `updatedAt` is changed.
+  """
+  return pkg['updatedAt'] > result['analyzedAt']
+
+def add_result_data(pkg: Package, result: PackageResult, indexed: PackageMetadata | None = None):
+  """
+  Update a package with its testbed result.
+
+  If the result is outdated, `indexed` is the metadata the package had in the index.
+  That metadata is then kept and only the builds of the result are saved.
+  """
+  src = result if indexed is None else indexed
+  pkg['name'] = name = ifnone(src['name'], pkg['name'])
+  pkg['description'] = ifnone(src['description'], pkg['description'])
+  pkg['homepage'] = ifnone(src['homepage'], pkg['homepage'])
+  pkg['keywords'] = ifnone(src['keywords'], pkg['keywords'])
   pkg['fullName'] = f"{pkg['owner']}/{name}"
-  vers = sorted(result['versions'], key=lambda v: (Version(v['version']), v['date']), reverse=True)
+  if indexed is not None:
+    logging.warning(f"[{pkg['fullName']}] Package has been updated by a newer run. Only the builds will be saved.")
+    add_builds(pkg, [mk_build(ver, build) for ver in walk_versions(result) for build in ver['builds']])
+    return
+  # Version tags the result could not analyze keep their indexed data
+  kept = [ver for ver in pkg['versions'][1:] if ver['tag'] in result['skippedTags']]
+  vers = sorted(result['versions'] + kept, key=lambda v: (Version(v['version']), v['date']), reverse=True)
   pkg['versions'] = [result['headVersion']] + vers
 
 if __name__ == "__main__":
@@ -69,10 +88,14 @@ if __name__ == "__main__":
     elif result['indexName'] is not None:
       # Update indexed package without repository with result
       pkg = pkgs[result['indexName']]
-      if not result['doIndex']:
+      outdated = is_outdated(pkg, result)
+      if not result['doIndex'] and not outdated:
         opt_outs.append(pkg)
         continue
-      add_result_data(pkg, result)
+      add_result_data(pkg, result, package_metadata(pkg) if outdated else None)
+      if not outdated:
+        # Without a repository, the head is the only record of an update
+        pkg['updatedAt'] = max(pkg['updatedAt'], result['headVersion']['date'])
       final_pkgs.append(pkg)
     else:
       logging.error(f"Testbed result without package or repository: {result['name']}")
@@ -94,14 +117,16 @@ if __name__ == "__main__":
     repo_pkgs[id] = pkg
     # Update unified package using repository and result
     result = repo_results[id]
-    if not repo_results[id]['doIndex']:
+    outdated = is_outdated(pkg, result)
+    if not result['doIndex'] and not outdated:
       opt_outs.append(pkg)
     repo = repos.get(id, None)
     if repo is None:
       logging.error(f"{pkg['fullName']}: Repository ID '{id}' not found on GitHub")
       continue
+    indexed = package_metadata(pkg) if outdated else None
     add_repo_metadata(pkg, repo)
-    add_result_data(pkg, repo_results[id])
+    add_result_data(pkg, result, indexed)
     final_pkgs.append(pkg)
   for id, uses in repo_uses.items():
     if len(uses) < 1: # new repo

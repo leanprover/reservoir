@@ -62,6 +62,7 @@ class PackageVersion(PackageVersionMetadata):
   builds: list[BuildResult]
 
 class PackageResult(TypedDict):
+  analyzedAt: str
   doIndex: bool
   name: str | None
   homepage: str | None
@@ -69,6 +70,7 @@ class PackageResult(TypedDict):
   keywords: list[str] | None
   headVersion: PackageVersion
   versions: list[PackageVersion]
+  skippedTags: list[str]
 
 class TestbedEntry(TypedDict):
   artifact: str

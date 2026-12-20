@@ -217,6 +217,7 @@ VERSION_TAG_PATTERN = re.compile(r'v(\d+).*')
 
 def cwd_analyze(
     out_dir: str,
+    analyzed_at: str,
     cache_builds: bool = False,
     target_toolchains: Collection[str | None] = [],
     tag_pattern: re.Pattern[str] | None = None
@@ -227,6 +228,7 @@ def cwd_analyze(
   manifest = cwd_manifest()
   toolchain = cwd_toolchain()
   result: PackageResult = {
+    'analyzedAt': analyzed_at,
     'name': None,
     'doIndex': True,
     'homepage': None,
@@ -246,6 +248,7 @@ def cwd_analyze(
       'builds': [],
     },
     'versions': list(),
+    'skippedTags': [],
   }
   cfg = cwd_reservoir_config(toolchain)
   if cfg is not None:
@@ -381,12 +384,13 @@ if __name__ == "__main__":
     logging.info(f"Setting up testbed in '{repo}'")
     os.makedirs(repo, exist_ok=True)
     os.chdir(repo)
+    analyzed_at = utc_iso_now()
     if url is not None and not reuse_clone:
       run_cmd('git', 'clone', url, '.')
     run_cmd('git', 'fetch', '--tags', '--force')
     if args.head:
       cwd_checkout(args.head)
-    result, failure = cwd_analyze(out_dir, cache_builds, target_toolchains, tag_pattern)
+    result, failure = cwd_analyze(out_dir, analyzed_at, cache_builds, target_toolchains, tag_pattern)
     os.chdir(iwd)
 
     # Output result
