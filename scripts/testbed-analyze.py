@@ -248,6 +248,7 @@ def cwd_analyze(
       'builds': [],
     },
     'versions': list(),
+    'skippedTags': [],
   }
   cfg = cwd_reservoir_config(toolchain)
   if cfg is not None:

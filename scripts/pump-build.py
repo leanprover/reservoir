@@ -16,10 +16,8 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   parser.add_argument('matrix',
     help="file containing the JSON testbed matrix")
-  parser.add_argument('batch',
-    help="batch ID of Pump global analyses")
-  parser.add_argument('-g', '--globals',
-    help="file to output the global analyses snapshot")
+  parser.add_argument('globals',
+    help="file with the global analyses snapshot")
   parser.add_argument('-i', '--index',
     help="package index whose versions need not be analyzed again")
   parser.add_argument('-o', '--output-id',
@@ -85,27 +83,23 @@ if __name__ == "__main__":
       retry_update = update_job is not None and build_failed(update_job)
       add_query(update_input, 0 if retry_update else args.max_age)
 
-  # Find the usable global analyses
-  finished = set(client.get_batch(args.batch)['job_ids_finished'])
-  logging.info(f"Finished jobs in batch: {len(finished)}")
+  # Pump replaces global analyses on each run,
+  # so the jobs are planned from the snapshot which later stages use as well.
+  with open(args.globals, 'r') as f:
+    global_outputs: GlobalSnapshot = json.load(f)
+  def get_global_output(source: JobSource) -> AnalyzeGlobalOutput | None:
+    return global_outputs.get(job_id(analyze_global_input(source)), None)
 
-  # The global analyses by job ID. Pump replaces them on each run,
-  # so later stages must use this snapshot to plan the same jobs.
-  global_outputs = GlobalSnapshot()
   num_failures = 0
   for entry in entries:
     source = source_of_git_url(entry['gitUrl'])
     if source is None:
-      logging.error(f"[{entry['jobName']}] Pump cannot fetch {entry['gitUrl']}")
+      logging.warning(f"[{entry['jobName']}] Pump cannot fetch {entry['gitUrl']}")
       continue
-    global_input = analyze_global_input(source)
-    global_id = job_id(global_input)
-    job = client.get_job(global_input) if global_id in finished else None
-    output = None if job is None else job['output']
+    output = get_global_output(source)
     if output is None:
-      logging.error(f"[{entry['jobName']}] No global analysis found")
+      logging.warning(f"[{entry['jobName']}] No global analysis found")
       continue
-    global_outputs[global_id] = output
     version_tags = entry['versionTags']
     tag_pattern = None if version_tags == '' else re.compile(version_tags)
     toolchains = resolve_toolchains([entry['toolchains']])
@@ -121,10 +115,6 @@ if __name__ == "__main__":
     except Exception:
       logging.exception(f"[{entry['jobName']}] Failed to plan jobs")
       num_failures += 1
-
-  if args.globals is not None:
-    with open(args.globals, 'w') as f:
-      f.write(json.dumps(global_outputs))
 
   if num_failures > 0:
     logging.error(f"Failed to plan the jobs of {num_failures} packages")

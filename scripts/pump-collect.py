@@ -20,12 +20,12 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   parser.add_argument('matrix',
     help="file containing the JSON testbed matrix")
+  parser.add_argument('globals',
+    help="file with the global analyses snapshot")
   parser.add_argument('batch',
     help="batch ID of Pump results")
   parser.add_argument('-i', '--index',
     help="package index whose versions need not be analyzed again")
-  parser.add_argument('-g', '--globals', required=True,
-    help="file with the global analyses snapshot")
   parser.add_argument('-o', '--output', required=True,
     help='file to output the collected results')
   parser.add_argument('--retries', type=int, default=GH_API_RETRIES,
@@ -93,7 +93,6 @@ if __name__ == "__main__":
           return True
       except (requests.RequestException, RuntimeError) as e:
         logging.error(f"[{name}] Failed to cache build archive: {e}")
-    build['archiveHash'] = None
     return False
 
   def collect_package(name: str, entry: TestbedEntry, source: JobSource, output: AnalyzeGlobalOutput) -> int:
@@ -148,8 +147,10 @@ if __name__ == "__main__":
       logging.info(f"[{name}] Opted-out of Reservoir")
       num_opt_outs += 1
     elif entry['cacheBuilds']:
+      # Builds of a version which was skipped are not part of the result
+      saved = set(id(build) for build in walk_builds(result))
       for build_output, build in build_outputs:
-        if not cache_archive(name, build_output, build):
+        if id(build) in saved and not cache_archive(name, build_output, build):
           num_failures += 1
     return num_failures
 

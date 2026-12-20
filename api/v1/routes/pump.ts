@@ -20,17 +20,19 @@ const PumpCallback = z.object({
   ref: z.string().min(1),
   rev: GitRev,
   stage: z.enum(['versions', 'collect']),
+  reportStatus: z.boolean().default(false),
 })
 
 type PumpCallback = z.infer<typeof PumpCallback>
 
 interface PumpCallbackRecord extends PumpCallback {
   createdAt: number
-  usedAt?: number
+  dispatchedAt?: number
 }
 
 function getCallbackStore() {
-  return getStore('pump-callbacks')
+  // With strong consistency, a repeated callback sees that the first one has dispatched
+  return getStore('pump-callbacks', {consistency: 'strong'})
 }
 
 /**
@@ -80,31 +82,41 @@ export const pumpCallbackHandler = defineEventErrorHandler(async event => {
   }
   const nonce = token.data
   // Pump repeats a callback whose response it did not receive
-  if (record.usedAt != undefined) {
+  if (record.dispatchedAt != undefined) {
     return mkJsonResponse(true)
   }
   const {id} = CallbackBody.parse(await readBody(event))
   const {run, ref, rev, stage} = record
-  await callbacks.setJSON(nonce, {...record, usedAt: Date.now()})
+  const reportStatus = String(record.reportStatus ?? false)
   const repo = process.env.ACTIONS_REPO || 'leanprover/reservoir'
   const url = `https://api.github.com/repos/${repo}/actions/workflows/${PUMP_WORKFLOW}/dispatches`
   console.log(`Dispatch ${stage} stage of run ${run} for batch ${id}`)
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      "Accept": "application/vnd.github+json",
-      "Authorization": `Bearer ${process.env.ACTIONS_TOKEN}`,
-      "Content-Type": "application/json",
-      "User-Agent": "Reservoir",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    body: JSON.stringify({ref, inputs: {stage, batch: id, 'origin-run': run, rev}}),
-  })
-  if (!res.ok) {
+  let dispatched = false
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        "Accept": "application/vnd.github+json",
+        "Authorization": `Bearer ${process.env.ACTIONS_TOKEN}`,
+        "Content-Type": "application/json",
+        "User-Agent": "Reservoir",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      body: JSON.stringify({ref, inputs: {stage, batch: id, 'origin-run': run, rev, 'report-status': reportStatus}}),
+    })
+    dispatched = res.ok
+    if (!dispatched) {
+      console.error(`Dispatch failed (${res.status}): ${await res.text()}`)
+    }
+  } catch (e) {
+    console.error(`Dispatch failed: ${e}`)
+  }
+  if (!dispatched) {
     // Let Pump try again
-    await callbacks.setJSON(nonce, record)
-    console.error(`Dispatch failed (${res.status}): ${await res.text()}`)
     throw new InternalServerError("Failed to dispatch workflow")
   }
+  // Marked only now, so a stage is not lost to a failed dispatch.
+  // It may thus be dispatched twice if callbacks overlap or the mark fails.
+  await callbacks.setJSON(nonce, {...record, dispatchedAt: Date.now()})
   return mkJsonResponse(true)
 })

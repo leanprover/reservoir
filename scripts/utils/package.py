@@ -70,6 +70,7 @@ class PackageResult(TypedDict):
   keywords: list[str] | None
   headVersion: PackageVersion
   versions: list[PackageVersion]
+  skippedTags: list[str]
 
 class TestbedEntry(TypedDict):
   artifact: str

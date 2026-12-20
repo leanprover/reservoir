@@ -609,6 +609,7 @@ def mk_package_result(
   Takes the package's `analyze_global` output along with
   its `analyze_version` outputs, build results, and commit data by revision.
   Versions without an output reuse their metadata in `known`.
+  Version tags with neither are listed in `skippedTags`.
   Returns `None` if there is no such data for the head of the default branch.
   """
   git = output['git']
@@ -633,6 +634,7 @@ def mk_package_result(
     'keywords': None,
     'headVersion': head_version,
     'versions': [],
+    'skippedTags': [],
   }
   if lake is not None:
     result['name'] = unescape_name(lake['name'])
@@ -651,4 +653,5 @@ def mk_package_result(
         result['versions'].append(mk_version(sha, tag, commits[sha], versions[sha], ver_builds))
       else:
         logging.error(f"Skipping version {tag}: no analysis or commit data for {sha}")
+        result['skippedTags'].append(tag)
   return result

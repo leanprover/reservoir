@@ -99,30 +99,42 @@ jobs:
         name: Compute Configuration
         run: |
           if ${{ github.event_name == 'pull_request' }}; then
+            # Whether to build packages as `A-testbed` does.
+            # `A-pump` implies it unless another label gives Pump something else to run.
+            build=${{ contains(github.event.pull_request.labels.*.name, 'A-pump') }}
+            pattern=''
             if ${{ contains(github.event.pull_request.labels.*.name, 'A-index') }}; then
+              build=false
+              pattern='.*'
               echo testbed=true >> "$GITHUB_OUTPUT"
-              echo 'package-pattern=.*' >> "$GITHUB_OUTPUT"
-            elif ${{ contains(github.event.pull_request.labels.*.name, 'A-testbed') }}; then
-              echo testbed=true >> "$GITHUB_OUTPUT"
-              echo 'package-pattern=^leanprover' >> "$GITHUB_OUTPUT"
             fi
             if ${{ contains(github.event.pull_request.labels.*.name, 'A-registration') }}; then
+              build=false
               echo testbed=true >> "$GITHUB_OUTPUT"
               echo analyze-registrations=true >> "$GITHUB_OUTPUT"
             else
               echo analyze-registrations=false >> "$GITHUB_OUTPUT"
             fi
-            echo search-packages=${{ contains(github.event.pull_request.labels.*.name, 'A-search') }} >> "$GITHUB_OUTPUT"
-            echo 'testbed-toolchain=${{ contains(github.event.pull_request.labels.*.name, 'A-testbed') && 'package,latest' || 'none' }}' >> "$GITHUB_OUTPUT"
-            echo cache-builds=${{ contains(github.event.pull_request.labels.*.name, 'A-cache') }} >> "$GITHUB_OUTPUT"
-            if ${{ contains(github.event.pull_request.labels.*.name, 'A-pump') }}; then
+            if ${{ contains(github.event.pull_request.labels.*.name, 'A-search') }}; then
+              build=false
               echo testbed=true >> "$GITHUB_OUTPUT"
-              echo pump=true >> "$GITHUB_OUTPUT"
-              echo testbed-toolchain=package >> "$GITHUB_OUTPUT"
-              if ${{ !contains(github.event.pull_request.labels.*.name, 'A-index') }}; then
-                echo 'package-pattern=^leanprover' >> "$GITHUB_OUTPUT"
-              fi
+              echo search-packages=true >> "$GITHUB_OUTPUT"
+            else
+              echo search-packages=false >> "$GITHUB_OUTPUT"
             fi
+            if ${{ contains(github.event.pull_request.labels.*.name, 'A-testbed') }}; then
+              build=true
+            fi
+            if $build; then
+              pattern="${pattern:-^leanprover}"
+              echo testbed=true >> "$GITHUB_OUTPUT"
+              echo testbed-toolchain=package,latest >> "$GITHUB_OUTPUT"
+            else
+              echo testbed-toolchain=none >> "$GITHUB_OUTPUT"
+            fi
+            echo "package-pattern=$pattern" >> "$GITHUB_OUTPUT"
+            echo cache-builds=${{ contains(github.event.pull_request.labels.*.name, 'A-cache') }} >> "$GITHUB_OUTPUT"
+            echo pump=${{ contains(github.event.pull_request.labels.*.name, 'A-pump') }} >> "$GITHUB_OUTPUT"
           else
             echo pump=${{ github.event_name == 'workflow_dispatch' && inputs.use-pump }} >> "$GITHUB_OUTPUT"
             if ${{ github.event_name == 'push' && github.ref_name == 'master' && contains(github.event.head_commit.message, 'UPDATE-INDEX') }}; then
@@ -154,7 +166,7 @@ jobs:
       # The `Pump` status is otherwise set by pump.yml
       - name: Skip Pump Status
         if: >-
-          (github.event_name == 'pull_request' || github.event_name == 'push') &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
           (steps.compute.outputs.testbed != 'true' || steps.compute.outputs.pump != 'true')
         run: |
           gh api repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha || github.sha }} \

@@ -54,13 +54,11 @@ permissions:
   statuses: write
 
 env:
-  # On pull requests, GitHub defaults to a virtual merge commit with the base branch.
-  # The head of the pull request is used instead, so its deployments share a URL.
-  DEPLOY_SHA: ${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}
+  DEPLOY_SHA: ${{ inputs.rev || github.sha }}
 
 # Allow only one concurrent deployment per commit or per production, cancelling previous ones.
 concurrency:
-  group: website/${{ inputs.production-deploy && 'prod' || github.sha }}
+  group: website/${{ inputs.production-deploy && 'prod' || inputs.rev || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -202,9 +200,9 @@ jobs:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
       - name: Set Commit Status
-        if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.rev
+        if: (github.event_name == 'pull_request' || github.event_name == 'push' || inputs.rev) && !inputs.functions-only
         run: |
-          gh api repos/${{ github.repository }}/statuses/${{ env.DEPLOY_SHA }} \
+          gh api repos/${{ github.repository }}/statuses/${{ inputs.rev || github.event.pull_request.head.sha || github.sha }} \
             -f context=Netlify -f state=success -f description="Deployed to Netlify" \
             -f target_url=${{ steps.publish.outputs.deploy-url }}
         env:

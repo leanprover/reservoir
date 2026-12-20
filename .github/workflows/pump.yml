@@ -10,11 +10,18 @@ name: Pump
 # * `versions`: submit the version analyses and builds
 # * `collect`: collect the results and save them to the index
 #
-# Each stage is its own workflow run. The first two end once
-# their batch is submitted, and Pump's callback then dispatches
-# this workflow on the same branch to run the next one.
-# Every stage uses the commit of the first one, and
-# the `Pump` status of that commit tracks the testbed run.
+# Each stage is its own workflow run. The first two end once their batch is
+# submitted, and Pump's callback then dispatches this workflow on the same
+# branch to run the next one. Every stage checks out the commit of the first
+# one, and the `Pump` status of that commit tracks the testbed run (if
+# `report-status` is set).
+#
+# A workflow can only be dispatched for a branch, so a later stage runs the
+# workflows as they are on the branch by then (with the scripts of the first
+# commit). A testbed run thus cannot continue if its branch is deleted, and may
+# fail if the workflows are changed on the branch in the meantime. It also does
+# not deploy to production once the branch has moved on, so the index it saved
+# is published by the next deploy.
 
 on:
   # Enable running this workflow from the other workflows
@@ -216,11 +223,19 @@ jobs:
     secrets: inherit
     with:
       functions-only: true
+      # GitHub defaults to a virtual merge commit with the base branch.
+      # The head of the pull request is used instead,
+      # so the deployments of the testbed run share a URL.
+      rev: ${{ github.event.pull_request.head.sha }}
   run:
     needs: [receiver]
     # Run even if `receiver` is skipped
     if: (!failure() && !cancelled())
     name: Run (${{ inputs.stage }})
+    # Shows the batch on the job in the overview of the workflow run
+    environment:
+      name: pump
+      url: ${{ vars.PUMP_URL || 'https://pump.lean-lang.org' }}/batch/${{ steps.analyze.outputs.batch || steps.build.outputs.batch || inputs.batch }}
     runs-on: ubuntu-latest
     outputs:
       rev: ${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}
@@ -234,12 +249,10 @@ jobs:
       consume-registrations: ${{ steps.config.outputs.consume-registrations }}
       deploy-website: ${{ steps.config.outputs.deploy-website }}
       production-deploy: ${{ steps.config.outputs.production-deploy }}
-      report-status: ${{ steps.config.outputs.report-status }}
       # The batch whose results the testbed run is waiting on or has collected
       batch: ${{ steps.analyze.outputs.batch || steps.build.outputs.batch || inputs.batch }}
     steps:
-      # A workflow can only be dispatched for a branch,
-      # so the later stages are passed the commit of the first one
+      # The later stages are passed the commit of the first one
       - name: Checkout
         uses: actions/checkout@v6
         with:
@@ -280,8 +293,7 @@ jobs:
             "update-index": "${{ inputs.update-index == true }}",
             "consume-registrations": "${{ inputs.consume-registrations == true }}",
             "deploy-website": "${{ inputs.deploy-website == true }}",
-            "production-deploy": "${{ inputs.production-deploy == true }}",
-            "report-status": "${{ inputs.report-status == true }}"
+            "production-deploy": "${{ inputs.production-deploy == true }}"
           }' > state/config.json
       - name: Upload State
         if: inputs.stage == 'start'
@@ -313,7 +325,8 @@ jobs:
               "run": "${{ inputs.origin-run || github.run_id }}",
               "ref": "${{ github.head_ref || github.ref_name }}",
               "rev": "${{ inputs.rev || github.event.pull_request.head.sha || github.sha }}",
-              "stage": "${{ inputs.stage == 'start' && 'versions' || 'collect' }}"
+              "stage": "${{ inputs.stage == 'start' && 'versions' || 'collect' }}",
+              "reportStatus": ${{ inputs.report-status == true }}
             }' | jq -er .nonce)
           echo "::add-mask::$nonce"
           echo "nonce=$nonce" >> "$GITHUB_OUTPUT"
@@ -332,19 +345,15 @@ jobs:
         env:
           PUMP_URL: ${{ vars.PUMP_URL }}
           PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
-      - id: build
-        name: Submit Version Analyses & Builds
+      # The snapshot of the repositories which the rest of the testbed run uses
+      - name: Snapshot Global Analyses
         if: inputs.stage == 'versions'
-        run: |
-          scripts/pump-build.py state/matrix.json ${{ inputs.batch }} \
-            -g globals.json -o batch.txt \
-            -c ${{ steps.config.outputs.callback-url }}/api/v1/pump/callback \
-            -t ${{ steps.callback.outputs.nonce }}
-          echo "batch=$(cat batch.txt)" >> "$GITHUB_OUTPUT"
+        run: scripts/pump-snapshot.py state/matrix.json ${{ inputs.batch }} -o globals.json
         env:
           PUMP_URL: ${{ vars.PUMP_URL }}
           PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
-      # The snapshot of the repositories which the rest of the testbed run uses
+      # Uploaded before the batch is submitted,
+      # as its callback starts the stage which downloads it
       - name: Upload Global Analyses
         if: inputs.stage == 'versions'
         uses: actions/upload-artifact@v7
@@ -352,6 +361,19 @@ jobs:
           name: pump-globals-${{ inputs.origin-run }}
           path: globals.json
           if-no-files-found: error
+          overwrite: true
+      - id: build
+        name: Submit Version Analyses & Builds
+        if: inputs.stage == 'versions'
+        run: |
+          scripts/pump-build.py state/matrix.json globals.json \
+            -o batch.txt \
+            -c ${{ steps.config.outputs.callback-url }}/api/v1/pump/callback \
+            -t ${{ steps.callback.outputs.nonce }}
+          echo "batch=$(cat batch.txt)" >> "$GITHUB_OUTPUT"
+        env:
+          PUMP_URL: ${{ vars.PUMP_URL }}
+          PUMP_AUTH: ${{ secrets.PUMP_AUTH }}
       - name: Download Global Analyses
         if: inputs.stage == 'collect'
         run: |
@@ -367,8 +389,8 @@ jobs:
         run: |
           scripts/pump-collect.py \
             ${{ steps.config.outputs.update-index == 'true' && '--prod-cache' || '' }} \
-            state/matrix.json ${{ inputs.batch }} \
-            -g globals.json -o results.json
+            state/matrix.json globals.json ${{ inputs.batch }} \
+            -o results.json
         env:
           GH_TOKEN: ${{ secrets.RESERVOIR_INDEX_TOKEN }}
           PUMP_URL: ${{ vars.PUMP_URL }}
@@ -435,7 +457,11 @@ jobs:
           if-no-files-found: error
   website:
     needs: [run, save]
-    if: (!failure() && !cancelled()) && needs.save.result == 'success' && needs.run.outputs.deploy-website == 'true'
+    # A production deploy is skipped if the branch
+    # has moved on from the commit of the testbed run
+    if: >-
+      (!failure() && !cancelled()) && needs.save.result == 'success' && needs.run.outputs.deploy-website == 'true' &&
+      (needs.run.outputs.production-deploy != 'true' || needs.run.outputs.rev == github.sha)
     name: Website
     uses: ./.github/workflows/website.yml
     secrets: inherit
@@ -446,7 +472,7 @@ jobs:
       rev: ${{ needs.run.outputs.rev }}
   status:
     needs: [receiver, run, save, website]
-    if: always() && (inputs.report-status || needs.run.outputs.report-status == 'true')
+    if: always() && inputs.report-status
     name: Report Status
     runs-on: ubuntu-latest
     steps:
